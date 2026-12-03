@@ -291,6 +291,16 @@ func (c *conn) handle(sess *session, m protocol.Message) (done bool, f *fatal) {
 		}
 		return true, nil
 	case protocol.KindRequest, protocol.KindReply, protocol.KindMessage, protocol.KindError:
+		// Counting and routing happen under the hold lock, so once Hold
+		// returns every message counted has reached the bus.
+		c.srv.holdMu.RLock()
+		defer c.srv.holdMu.RUnlock()
+		if c.srv.held {
+			// The server takes no more messages before handing over; the
+			// message is not counted, so the client resends it after
+			// resuming on the next server.
+			return false, nil
+		}
 		err := sess.received(c, m.ID)
 		if errors.Is(err, errReplaced) {
 			return true, nil

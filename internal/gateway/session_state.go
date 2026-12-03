@@ -18,6 +18,9 @@ type sessionState struct {
 	lastSent uint64
 	lastRecv uint64
 	held     [][]byte
+	// writeMax is the client's frame limit, for a session restored before
+	// its client resumes.
+	writeMax int
 }
 
 // marshal encodes the state with the wire value encoding.
@@ -31,6 +34,7 @@ func (st sessionState) marshal() ([]byte, error) {
 		"last_sent": st.lastSent,
 		"last_recv": st.lastRecv,
 		"held":      held,
+		"write_max": uint64(st.writeMax),
 	})
 }
 
@@ -54,6 +58,11 @@ func unmarshalState(b []byte) (sessionState, error) {
 	held, heldOK := m["held"].([]any)
 	if !sentOK || !recvOK || !heldOK || uint64(len(held)) > st.lastSent {
 		return st, errors.New("gateway: saved session state is incomplete")
+	}
+	// A state saved without write_max takes the default frame limit.
+	st.writeMax = wire.DefaultMaxFrame
+	if wm, ok := m["write_max"].(uint64); ok && wm > 0 && wm <= wire.MaxFrameLimit {
+		st.writeMax = int(wm)
 	}
 	st.held = make([][]byte, len(held))
 	for i, h := range held {

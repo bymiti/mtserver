@@ -79,6 +79,9 @@ func (s *Server) datagram(b []byte, from netip.AddrPort) {
 		ub.send(s, protocol.Message{Kind: protocol.KindMessage, Name: protocol.UDPPong, Body: m.Body})
 		return
 	}
+	if s.holding() {
+		return // a datagram may be lost
+	}
 	err = s.router.FromClientUnreliable(sess.id, m)
 	switch {
 	case err == nil:

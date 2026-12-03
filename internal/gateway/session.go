@@ -367,7 +367,7 @@ func (s *session) stop() *conn {
 	}
 	s.ended = true
 	c := s.conn
-	st := sessionState{lastSent: s.lastSent, lastRecv: s.lastRecv, held: make([][]byte, len(s.unacked))}
+	st := sessionState{lastSent: s.lastSent, lastRecv: s.lastRecv, held: make([][]byte, len(s.unacked)), writeMax: s.writeMax}
 	for i, m := range s.unacked {
 		st.held[i] = m.payload
 	}
@@ -375,6 +375,9 @@ func (s *session) stop() *conn {
 	// Save before leaving memory, so a resume racing this finds the
 	// session in one place or the other.
 	s.srv.saveState(s.id, st)
+	s.srv.mu.Lock()
+	s.srv.saved = append(s.srv.saved, s.id)
+	s.srv.mu.Unlock()
 	if c != nil {
 		// The client is about to be dropped; its resume window starts now.
 		s.srv.touchToken(s.id, s.srv.cfg.ResumeWindow)

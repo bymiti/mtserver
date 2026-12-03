@@ -156,6 +156,29 @@ func (s *SessionStore) SaveState(ctx context.Context, id string, state []byte) e
 	return saveScript.Run(ctx, s.rdb, []string{s.key(id)}, state).Err()
 }
 
+var takeStateScript = redis.NewScript(`
+local state = redis.call("HGET", KEYS[1], "state")
+if not state then
+  return false
+end
+redis.call("HDEL", KEYS[1], "state")
+return state
+`)
+
+// TakeState removes and returns the state a stopped server saved for the
+// session, or nil when there is none, for a server that takes over the
+// session before its client resumes. The token stays as it is.
+func (s *SessionStore) TakeState(ctx context.Context, id string) ([]byte, error) {
+	state, err := takeStateScript.Run(ctx, s.rdb, []string{s.key(id)}).Text()
+	if errors.Is(err, redis.Nil) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return []byte(state), nil
+}
+
 // Touch resets the session's time to live. A session that no longer exists
 // stays gone.
 func (s *SessionStore) Touch(ctx context.Context, id string, ttl time.Duration) error {

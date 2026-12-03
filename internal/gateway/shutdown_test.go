@@ -125,3 +125,69 @@ func TestClaimDuringShutdownKeepsState(t *testing.T) {
 		t.Fatalf("replayed message: %+v, %v", m, err)
 	}
 }
+
+// TestHoldThenRestore hands sessions over the way a core update does. Once
+// the old server holds, a client's request is neither counted nor routed,
+// while rooms still reach the session. The next server restores the saved
+// sessions before any client resumes, so rooms reach them at once; the
+// client that resumes gets what was sent meanwhile and resends its held
+// request, and a session whose client never comes back ends when its
+// resume window closes.
+func TestHoldThenRestore(t *testing.T) {
+	old := newEnv(t, nil)
+	ended := make(chan string, 4)
+	next := newEnv(t, func(c *Config) {
+		c.ResumeWindow = 300 * time.Millisecond
+		c.SessionEnded = func(id string) { ended <- id }
+	})
+	ctx := testContext(t)
+	c := connect(t, testclient.TCP(old.tcp))
+	gone := connect(t, testclient.TCP(old.tcp))
+	call(t, c, "echo", "before")
+
+	old.srv.Hold()
+	if _, err := c.Request(ctx, roomTarget, "echo", "held"); err != nil {
+		t.Fatal(err)
+	}
+	old.pushFromRoom(t, c.Session(), "news", uint64(1))
+	if m, err := c.NextSession(ctx); err != nil || m.Name != "news" {
+		t.Fatalf("message after the hold: %+v, %v", m, err)
+	}
+	old.stop()
+	saved := old.srv.SavedSessions()
+	if len(saved) != 2 {
+		t.Fatalf("saved sessions %v, want two", saved)
+	}
+
+	next.srv.Restore(saved)
+	if !next.srv.SessionLive(c.Session()) || !next.srv.SessionLive(gone.Session()) {
+		t.Fatal("restored sessions are not live")
+	}
+	next.pushFromRoom(t, c.Session(), "while_away", uint64(2))
+
+	resumed, err := c.ResumeOn(ctx, testclient.TCP(next.tcp))
+	if err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	if resumed.LastReceived != 1 {
+		t.Fatalf("server last received %d, want 1: the held request was counted", resumed.LastReceived)
+	}
+	if m, err := c.NextSession(ctx); err != nil || m.Name != "while_away" {
+		t.Fatalf("message sent before the resume: %+v, %v", m, err)
+	}
+	if m, err := c.NextSession(ctx); err != nil || m.Kind != protocol.KindReply || m.ReplyTo != 2 || m.Body != "held" {
+		t.Fatalf("reply to the held request: %+v, %v", m, err)
+	}
+
+	select {
+	case id := <-ended:
+		if id != gone.Session() {
+			t.Fatalf("session %s ended, want %s", id, gone.Session())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the session that never resumed did not end")
+	}
+	if next.srv.SessionLive(gone.Session()) {
+		t.Fatal("the session that never resumed is still live")
+	}
+}

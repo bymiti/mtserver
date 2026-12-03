@@ -41,6 +41,14 @@ type Server struct {
 	// restoreMu serializes restoring saved sessions, so two resumes of one
 	// session cannot both build it.
 	restoreMu sync.Mutex
+
+	// holdMu is held for reading while a client message is counted and
+	// routed, and for writing while Hold sets held.
+	holdMu sync.RWMutex
+	held   bool
+	// saved lists the sessions shutdown saved for their clients to
+	// resume.
+	saved []string
 }
 
 // New returns a gateway configured by cfg.
@@ -218,6 +226,66 @@ func (s *Server) shutdown(tcp net.Listener, httpSrv *http.Server, udp *net.UDPCo
 		<-done
 	}
 	s.wg.Wait()
+}
+
+// Hold stops taking client messages, before a server that takes over
+// from this one starts. From now on a session message is neither counted
+// nor routed, so its client sends it again after resuming, and datagrams
+// from clients are dropped. Hold returns once every message counted so
+// far has reached the bus. Heartbeats still flow, and sessions still
+// deliver what is sent to them.
+func (s *Server) Hold() {
+	s.holdMu.Lock()
+	s.held = true
+	s.holdMu.Unlock()
+}
+
+func (s *Server) holding() bool {
+	s.holdMu.RLock()
+	defer s.holdMu.RUnlock()
+	return s.held
+}
+
+// SavedSessions returns the IDs of the sessions Serve saved at shutdown for
+// their clients to resume, for a server that takes over to Restore.
+func (s *Server) SavedSessions() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.saved)
+}
+
+// Restore takes over the sessions a stopped server saved, before any of
+// their clients resume: each comes back detached, keeping what is sent to
+// it for its client, and ends as usual when its client does not resume
+// within ResumeWindow. A session that is no longer saved is skipped. Call
+// it before Serve.
+func (s *Server) Restore(ids []string) {
+	s.restoreMu.Lock()
+	defer s.restoreMu.Unlock()
+	for _, id := range ids {
+		if s.lookupSession(id) != nil {
+			continue
+		}
+		ctx, cancel := s.storeContext()
+		saved, err := s.cfg.Sessions.TakeState(ctx, id)
+		cancel()
+		if err != nil {
+			s.cfg.Logger.Warn("taking saved session state", "session", id, "err", err)
+			continue
+		}
+		if saved == nil {
+			continue
+		}
+		st, err := unmarshalState(saved)
+		if err != nil {
+			s.cfg.Logger.Error("reading saved session state", "session", id, "err", err)
+			continue
+		}
+		if _, err := s.startSession(id, st.writeMax, &st); err != nil {
+			s.saveRawState(id, saved)
+			s.cfg.Logger.Error("restoring a session", "session", id, "err", err)
+		}
+	}
 }
 
 func (s *Server) isClosing() bool {

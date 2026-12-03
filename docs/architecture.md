@@ -6,19 +6,24 @@
 
 gopherserver is a multiplayer game server written in Go. Games plug in and out
 at runtime, written in any language, and the server is updated without
-dropping players.
+ending players' sessions or matches.
 
 ## Goals
 
-- **Planned updates cost no downtime.** A new server or game version goes live
-  while players stay connected.
+- **Planned updates keep players in their matches.** A new game version
+  loads beside the running one while players stay connected. A new core
+  takes over the listening sockets, the sessions and the rooms; its clients
+  reconnect and resume their sessions, so their matches go on and no
+  connection attempt is refused.
 - **A crash never loses important data.** Player data, inventory, currency and
   match results are on disk before the game is told they are saved.
   Short-lived match state (positions, the current tick) may be lost in a crash.
 - **Games plug in and out at runtime**, in any language.
-- **Single node first, built to spread out later.** Every part talks through
-  messages and addresses others by ID, so it can move to another machine
-  without changing game code.
+- **Single node first, built to spread out later.** Clients, rooms and
+  games address each other by ID and exchange their messages over the
+  internal bus, so where a room runs does not change game code. The core's
+  own parts, which share one process, also call each other directly (see
+  [Internal message bus](#internal-message-bus)).
 - **Turn-based and real-time games** both work.
 
 ## Non-goals
@@ -73,9 +78,19 @@ clients ──TCP / WebSocket / UDP── core process
 
 ## Internal message bus
 
-Every part talks to the others through one bus interface. The single-node build
-uses an in-process implementation. A networked implementation can replace it
-later, and game code does not change.
+Client sessions, rooms, games and the server's lobby each have a bus address
+and exchange client messages, replies and room messages through one bus
+interface. The single-node build uses an in-process implementation. A
+networked implementation can replace it later, and game code does not
+change.
+
+Not everything goes through the bus yet. The runtime asks the gateway
+directly whether a session is live and which sessions exist, and the
+gateway tells the runtime directly when a session ends. The lobby reads the
+rooms' members and settings in memory, and the room registry, the store
+API for WASM games and the game processes' Unix socket connections are
+called directly. Moving these parts to other machines needs those calls to
+become messages first.
 
 ## Games
 
@@ -106,6 +121,11 @@ it wants ticks.
 | Language | Any | Any language that compiles to a WASI preview 1 reactor module (Go, TinyGo, Rust, ...) |
 | Best for | Heavy games, languages without WASM support, native libraries | Small games, fast start, strong sandboxing |
 | Crash effect | Only that game's rooms; the core starts or reaches the game again | Only that room |
+
+A game process the core started outlives a crash of the core. The core
+started next finds any such process still listening on the socket of a
+version it starts, or of a version loaded through the admin API, stops it,
+and starts the game afresh; the rooms it held are lost with the crash.
 
 ### Ticks
 
@@ -182,7 +202,9 @@ later: an old version exports its room state, and a new version imports it.
 2. The old core stops taking client messages, freezes its rooms and saves
    its sessions, then hands its listening sockets, the sessions and the
    room state to the new one over a Unix socket, so no connection attempt
-   is refused.
+   is refused. The new core builds itself and says it is ready; only then
+   does the old core stop. A new core that fails before that never serves,
+   and the old core takes back what it handed over and serves on.
 3. Game processes run outside the core and keep running; the new core
    reconnects to them over their Unix sockets and takes their rooms back.
 4. Clients connected to the old core reconnect and resume their sessions with

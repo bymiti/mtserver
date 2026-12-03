@@ -15,9 +15,22 @@ Limits of gopherserver as it is built today.
 - **Presence is not filled.** The store can map each online player to its
   session in Redis, but the core does not record players there yet.
 - **No rate limits on clients.** Nothing limits how many connections a
-  client opens or how many requests it sends. The only limit is per room
-  tick: one-way messages past what the next tick can carry get
-  `rate_limited`. Put a proxy or firewall in front for public servers.
+  client opens, how many rooms it creates over time or how many requests
+  it sends. What clients make the server hold is bounded: messages waiting
+  for a room, lobby events waiting for a room and room creations under way
+  past the room buffer get `rate_limited`, as do one-way messages past
+  what the next tick can carry ([lobby.md](lobby.md)). Put a proxy or
+  firewall in front for public servers.
+- **Game processes left by a crash are found on Linux only.** A core
+  started after a crash stops the game processes the crashed core left
+  running by finding them through their sockets, which needs Linux.
+  Elsewhere such a process keeps its socket, and the game does not come
+  back until it is stopped by hand.
+- **A core that fails while taking back a handover stops.** When a new
+  core fails before it is ready, the running core rebuilds itself on what
+  it handed over. Should that rebuild fail, such as when its listening
+  sockets cannot be remade, no core serves until one is started again, as
+  after a crash.
 - **Go is the only SDK.** Games in other languages speak the
   [game contract](game-contract.md) directly, and there is no client SDK:
   a client speaks the [protocol](protocol.md) itself. The repository's

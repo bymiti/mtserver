@@ -79,6 +79,11 @@ Sent by the core to the game. All but `game.describe`, `game.detach` and
   message only while the tick still fits the frame limit and the
   encoding's value limit; past either, the sender gets `rate_limited` for
   that message and may send it again after the tick.
+- **Backlog.** One-way `player.message` events arrive as fast as clients
+  send them, whatever pace the game handles them at, so a game bounds what
+  it queues for a room and drops one-way messages past that. The Go SDK
+  keeps at most 1024 waiting per room; requests and the core's own events
+  are always queued, as the core waits for the answer to each request.
 - An error answer reaches the client with its code and message. A code that
   would end a client's connection, such as `bad_frame`, reaches it as
   `internal`.
@@ -189,7 +194,9 @@ Game processes need `GOPHERSERVER_STORE_SOCKET`.
 - **spawn** starts `command` with `GOPHERSERVER_GAME_SOCKET` set to
   `game-<id>.sock` beside the store socket, `GOPHERSERVER_STORE_SOCKET`,
   and `GOPHERSERVER_GAME_NAME` set to `name`. The core stops the process
-  with SIGTERM when it stops.
+  with SIGTERM when it stops. A process an earlier core started and left
+  running when it crashed is stopped the same way, once the core finds it
+  still listening on the socket, before the core starts the game again.
 - **attach** connects to a game process already listening at `socket`.
   The core leaves it running when it stops.
 - **wasm** runs the WASM module at `path`, with `GOPHERSERVER_GAME_NAME`

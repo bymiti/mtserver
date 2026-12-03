@@ -98,7 +98,9 @@ nothing.
 - **User variables** belong to a client session. It sets them with
   `user.vars.set` to the server, with `{vars}`. The other players of each room
   the session is in get the message `user.vars.changed` from that room with
-  `{player, vars}`. They end with the session, and with the core: a
+  `{player, vars}`. While one of those rooms has more lobby events waiting
+  than the core's room buffer (256), the change gets `rate_limited` and
+  changes nothing. They end with the session, and with the core: a
   session resumed on the next core starts with none.
 
 ## Matchmaking
@@ -117,7 +119,12 @@ start.
 The reply is `{room, joined}`, as for `room.create`. A room that fills or
 closes before the client gets in, or whose game refuses the player with
 `forbidden`, is passed over for the next one. With no room left and no
-`create`, the client gets `not_found`.
+`create`, the client gets `not_found`. A room that matches but has more
+lobby events waiting than the core's room buffer (256) answers
+`rate_limited`.
+
+A game runs at most 256 room creations at once, for `room.create` and
+quick join alike; past that, the request gets `rate_limited`.
 
 ### Filters
 

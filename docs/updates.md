@@ -47,7 +47,10 @@ draining, running, rooms}`: `location` is `process:<socket>` or
 `wasm:<path>`, `current` marks the version new rooms start on, and `rooms`
 lists its open rooms. Errors carry `{error}`: 401 without the token, 400
 for a bad request, 404 for an unknown game or version, 409 for unloading
-the current version, and 422 when the new version does not come up.
+the current version or loading one while the core shuts down or hands
+over, and 422 when the new version does not come up. A version still
+loading when a handover begins is not handed over: it stops, and the load
+answers 409.
 
 ```sh
 curl -H "Authorization: Bearer $GOPHERSERVER_ADMIN_TOKEN" \
@@ -82,19 +85,28 @@ core command again, which takes over from the running core:
 5. It passes its listening sockets (TCP, WebSocket, UDP, the store socket,
    the admin API and the handover socket) to the new core over the handover
    socket, with the session IDs, the rooms, the user variables and the game
-   versions with their process IDs, and exits.
-6. The new core takes the sessions back, so what the rooms send their
+   versions with their process IDs.
+6. The new core builds itself on them and checks that it can take the
+   rooms over, then tells the running core it is ready. The running core
+   answers and exits.
+7. The new core takes the sessions back, so what the rooms send their
    players waits for them, reconnects to each game process, and takes its
    rooms back. It then serves on the same sockets. Connections made in
    between wait in the sockets' queues, so none is refused.
-7. Each client resumes its session with its token and carries on in its
+8. Each client resumes its session with its token and carries on in its
    rooms.
 
 The supervisor marks the new core with `GOPHERSERVER_TAKE_OVER=true`; a
 core started that way by other means takes over the same way.
 
 When the new core fails before the handover, the running core carries on
-and its clients notice nothing. Once the update is done, the old core has
+and its clients notice nothing. When it fails after the running core has
+frozen, before it is ready, such as a core whose games do not match the
+rooms it is handed, it never serves: the running core takes back the
+sockets, sessions and rooms it handed over and serves on, and its clients
+resume their sessions with it as they would with a new core. A core takes
+over only from one that speaks the same handover format; one in another
+format is refused, and the running core carries on. Once the update is done, the old core has
 exited and the new one runs on. SIGINT and SIGTERM pass to the cores, and
 the supervisor exits once they have stopped; it also exits when the core
 exits by itself.
@@ -104,3 +116,10 @@ supervisor reaps them when they exit, so the core that adopted them sees
 them go: it closes their rooms with `game_lost` and starts the game again,
 as for any game process. A game version whose process is gone after the
 handover loses its rooms the same way.
+
+A core that crashes, rather than handing over, leaves the game processes
+it started running, with their rooms lost. The core started next stops
+each one still listening on the socket of a version it starts, or of a
+version loaded through the admin API (`game-<id>-<n>.sock`), with SIGTERM
+and then SIGKILL, and starts the configured versions afresh. It finds them
+through their sockets, which needs Linux.

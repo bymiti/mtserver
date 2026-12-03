@@ -3,8 +3,8 @@
 An open-source multiplayer game server written in Go. Games plug in at
 runtime, written in any language, as separate processes or WASM modules;
 clients connect over TCP, WebSocket and UDP; and both games and the server
-itself update without dropping players. Important data goes to Postgres,
-sessions and the room directory to Redis.
+itself update without ending players' sessions or matches. Important data
+goes to Postgres, sessions and the room directory to Redis.
 
 gopherserver is inspired by SmartFoxServer. It uses its own protocol and code;
 SmartFoxServer is a product of gotoAndPlay, and this project is not affiliated

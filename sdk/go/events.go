@@ -55,6 +55,9 @@ func (re *roomEvents) handle(m protocol.Message) (closed bool) {
 		return false
 	}
 	switch m.Name {
+	case contract.RoomSync:
+		// The events before it are handled, in order, by now.
+		re.reply(m, nil, nil)
 	case contract.PlayerJoined:
 		player := a.Str("player")
 		if a.Err != nil {

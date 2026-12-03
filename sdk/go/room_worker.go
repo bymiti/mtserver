@@ -60,24 +60,24 @@ func (q *jobQueue) close() []any {
 // roomWorker runs one room's handler on its own goroutine, one event at a
 // time.
 type roomWorker struct {
-	s      *session
+	h      *gameHost
 	room   *Room
 	cancel context.CancelFunc
 	jobs   *jobQueue
 	ev     roomEvents
 }
 
-func (s *session) newWorker(id uint64) *roomWorker {
+func (h *gameHost) newWorker(id uint64) *roomWorker {
 	ctx, cancel := context.WithCancel(context.Background())
-	room := &Room{id: id, host: s, store: s.store, ctx: ctx}
+	room := &Room{id: id, host: h, store: h.store, ctx: ctx}
 	w := &roomWorker{
-		s:      s,
+		h:      h,
 		room:   room,
 		cancel: cancel,
 		jobs:   &jobQueue{signal: make(chan struct{}, 1)},
-		ev:     roomEvents{game: s.game, room: room, reply: s.reply},
+		ev:     roomEvents{game: h.game, room: room, reply: h.reply},
 	}
-	s.wg.Go(w.run)
+	h.wg.Go(w.run)
 	return w
 }
 
@@ -95,10 +95,10 @@ func (w *roomWorker) run() {
 // finish removes the room and answers the requests still queued for it.
 func (w *roomWorker) finish() {
 	w.cancel()
-	w.s.removeRoom(w)
+	w.h.removeRoom(w)
 	for _, job := range w.jobs.close() {
 		if m, ok := job.(protocol.Message); ok {
-			w.s.reply(m, nil, &Error{Code: CodeNotFound, Message: "no such room"})
+			w.h.reply(m, nil, &Error{Code: CodeNotFound, Message: "no such room"})
 		}
 	}
 }

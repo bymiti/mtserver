@@ -3,6 +3,7 @@
 package sdk
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,8 +11,10 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"slices"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/goforgames/gopherserver/internal/contract"
 	"github.com/goforgames/gopherserver/internal/protocol"
@@ -45,12 +48,17 @@ type Server struct {
 	StoreSocket string
 	// Logger receives the SDK's own events; nil means slog.Default.
 	Logger *slog.Logger
+	// DetachTimeout is how long rooms wait for a core to attach after the
+	// core detached for a handover; zero means contract.DetachTimeout.
+	DetachTimeout time.Duration
 }
 
 // Serve accepts core connections on ln, one at a time, until ctx ends,
 // then closes ln and returns nil. When a connection is lost, its rooms
 // close, each handler's Closing running with reason "game_lost", and the
-// next connection starts with none.
+// next connection starts with none. A core that detaches first, as it
+// does when it hands over to another core, leaves the rooms open for the
+// next connection to attach to, for at most DetachTimeout.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	logger := s.Logger
 	if logger == nil {
@@ -58,6 +66,9 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	}
 	store := newSocketStore(s.Game.Info().Name, s.StoreSocket)
 	defer store.close()
+	h := &gameHost{game: s.Game, store: store, logger: logger, rooms: make(map[uint64]*roomWorker),
+		detachTimeout: cmp.Or(s.DetachTimeout, contract.DetachTimeout)}
+	defer h.stop()
 	stop := context.AfterFunc(ctx, func() { _ = ln.Close() })
 	defer stop()
 	for {
@@ -69,109 +80,223 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 			_ = ln.Close()
 			return err
 		}
-		sess := &session{game: s.Game, store: store, logger: logger, conn: newMsgConn(c), rooms: make(map[uint64]*roomWorker)}
-		stopConn := context.AfterFunc(ctx, sess.conn.close)
-		if err := sess.serve(); err != nil && ctx.Err() == nil {
+		conn := newMsgConn(c)
+		stopConn := context.AfterFunc(ctx, conn.close)
+		if err := h.serve(conn); err != nil && ctx.Err() == nil {
 			logger.Warn("connection to the server lost", "err", err)
 		}
 		stopConn()
 	}
 }
 
-// session serves one core connection.
-type session struct {
-	game   Game
-	store  *Store
-	logger *slog.Logger
-	conn   *msgConn
+// gameHost runs a game's rooms for the cores that connect to it, one at a
+// time. Rooms belong to it rather than to one connection, so they can
+// outlive a connection that detaches.
+type gameHost struct {
+	game          Game
+	store         *Store
+	logger        *slog.Logger
+	detachTimeout time.Duration
 
 	mu    sync.Mutex
+	conn  *msgConn // the core's connection; nil between connections
 	rooms map[uint64]*roomWorker
-	wg    sync.WaitGroup
+	// kept means the rooms wait for the next connection to attach, after
+	// the last one detached; keepTimer loses them when none does in time.
+	kept      bool
+	keepTimer *time.Timer
+	wg        sync.WaitGroup
 }
 
-// serve handles the core's messages until the connection ends, then closes
-// every room and waits for the room workers.
-func (s *session) serve() error {
-	defer s.wg.Wait()
-	defer s.loseRooms()
-	defer s.conn.close()
+// serve handles the core's messages on conn until it ends. The rooms are
+// then lost, unless the core detached first.
+func (h *gameHost) serve(conn *msgConn) error {
+	h.mu.Lock()
+	h.conn = conn
+	h.mu.Unlock()
+	detached := false
+	defer func() {
+		conn.close()
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		h.conn = nil
+		if detached && len(h.rooms) > 0 {
+			h.kept = true
+			h.keepTimer = time.AfterFunc(h.detachTimeout, h.loseKept)
+			return
+		}
+		h.loseLocked(nil)
+	}()
 	for {
-		m, err := s.conn.read()
+		m, err := conn.read()
 		if err != nil {
 			return err
 		}
-		s.dispatch(m)
+		if h.dispatch(m) {
+			detached = true
+		}
 	}
 }
 
-func (s *session) dispatch(m protocol.Message) {
-	if m.Name == contract.Describe && m.Kind == protocol.KindRequest {
-		s.reply(m, describe(s.game), nil)
-		return
+// dispatch handles one message from the core and reports whether it was
+// a detach.
+func (h *gameHost) dispatch(m protocol.Message) (detach bool) {
+	if m.Kind == protocol.KindRequest && m.Target.Type != protocol.TargetRoom {
+		switch m.Name {
+		case contract.Describe:
+			h.reply(m, describe(h.game), nil)
+			return false
+		case contract.Detach:
+			h.reply(m, nil, nil)
+			return true
+		case contract.Attach:
+			h.reply(m, h.attach(m.Body), nil)
+			return false
+		}
 	}
+	h.mu.Lock()
+	if h.kept {
+		// The core did not attach, so the rooms kept for it are lost.
+		h.unkeepLocked()
+		h.loseLocked(nil)
+	}
+	h.mu.Unlock()
 	if m.Target.Type != protocol.TargetRoom {
-		s.reply(m, nil, &Error{Code: CodeNotFound, Message: "unknown event " + m.Name})
-		return
+		h.reply(m, nil, &Error{Code: CodeNotFound, Message: "unknown event " + m.Name})
+		return false
 	}
 	id := m.Target.ID
-	s.mu.Lock()
-	w := s.rooms[id]
+	h.mu.Lock()
+	w := h.rooms[id]
 	if m.Name == contract.RoomCreated && w == nil {
-		w = s.newWorker(id)
-		s.rooms[id] = w
+		w = h.newWorker(id)
+		h.rooms[id] = w
 	}
-	s.mu.Unlock()
+	h.mu.Unlock()
 	if w == nil || !w.jobs.push(m) {
-		s.reply(m, nil, &Error{Code: CodeNotFound, Message: "no such room"})
+		h.reply(m, nil, &Error{Code: CodeNotFound, Message: "no such room"})
 	}
+	return false
+}
+
+// attach answers the core's attach: the rooms it names that are still
+// open stay, and the others are lost.
+func (h *gameHost) attach(body any) map[string]any {
+	want := make(map[uint64]bool)
+	if ids, ok := contract.ReadArgs(body).Any("rooms").([]any); ok {
+		for _, id := range ids {
+			if n, ok := id.(uint64); ok {
+				want[n] = true
+			}
+		}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.unkeepLocked()
+	h.loseLocked(want)
+	kept := make([]any, 0, len(h.rooms))
+	for id := range h.rooms {
+		kept = append(kept, id)
+	}
+	slices.SortFunc(kept, func(a, b any) int { return cmp.Compare(a.(uint64), b.(uint64)) })
+	return map[string]any{"rooms": kept}
+}
+
+func (h *gameHost) unkeepLocked() {
+	h.kept = false
+	if h.keepTimer != nil {
+		h.keepTimer.Stop()
+		h.keepTimer = nil
+	}
+}
+
+// loseKept loses the rooms kept after a detach once no core attached in
+// time.
+func (h *gameHost) loseKept() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.kept {
+		h.logger.Warn("no server attached after a detach; closing the rooms")
+		h.unkeepLocked()
+		h.loseLocked(nil)
+	}
+}
+
+// loseLocked closes every room not in keep after its connection is lost.
+func (h *gameHost) loseLocked(keep map[uint64]bool) {
+	for id, w := range h.rooms {
+		if !keep[id] {
+			delete(h.rooms, id)
+			w.jobs.push(lostJob{})
+		}
+	}
+}
+
+// stop loses every room and waits for the room workers.
+func (h *gameHost) stop() {
+	h.mu.Lock()
+	h.unkeepLocked()
+	h.loseLocked(nil)
+	h.mu.Unlock()
+	h.wg.Wait()
 }
 
 // reply answers m when it is a request: with body, or with err.
-func (s *session) reply(m protocol.Message, body any, err error) {
+func (h *gameHost) reply(m protocol.Message, body any, err error) {
 	if m.Kind != protocol.KindRequest {
 		if err != nil {
-			s.logger.Warn("event failed", "event", m.Name, "room", m.Target.ID, "err", err)
+			h.logger.Warn("event failed", "event", m.Name, "room", m.Target.ID, "err", err)
 		}
 		return
 	}
-	out := answerMessage(m, body, err, s.logger)
-	_, _, err = s.conn.send(out)
+	conn := h.current()
+	if conn == nil {
+		h.logger.Debug("answer not sent: not connected", "event", m.Name)
+		return
+	}
+	out := answerMessage(m, body, err, h.logger)
+	_, _, err = conn.send(out)
 	if errors.Is(err, ErrUnsendable) && out.Kind == protocol.KindReply {
 		// The core is still waiting for an answer, so it gets an error.
-		s.logger.Error("answer not sent", "event", m.Name, "room", m.Target.ID, "err", err)
-		_, _, err = s.conn.send(tooLargeAnswer(m))
+		h.logger.Error("answer not sent", "event", m.Name, "room", m.Target.ID, "err", err)
+		_, _, err = conn.send(tooLargeAnswer(m))
 	}
 	if err != nil {
-		s.logger.Debug("answer not sent", "event", m.Name, "err", err)
+		h.logger.Debug("answer not sent", "event", m.Name, "err", err)
 	}
+}
+
+// current returns the core's connection, or nil between connections.
+func (h *gameHost) current() *msgConn {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.conn
 }
 
 // call implements host.
-func (s *session) call(ctx context.Context, room uint64, name string, body any) (any, error) {
-	return s.conn.call(ctx, protocol.Target{Type: protocol.TargetRoom, ID: room}, name, body)
+func (h *gameHost) call(ctx context.Context, room uint64, name string, body any) (any, error) {
+	conn := h.current()
+	if conn == nil {
+		return nil, errClosed
+	}
+	return conn.call(ctx, protocol.Target{Type: protocol.TargetRoom, ID: room}, name, body)
 }
 
 // notify implements host.
-func (s *session) notify(room uint64, name string, body any) error {
-	_, _, err := s.conn.send(protocol.Message{Kind: protocol.KindMessage,
+func (h *gameHost) notify(room uint64, name string, body any) error {
+	conn := h.current()
+	if conn == nil {
+		return errClosed
+	}
+	_, _, err := conn.send(protocol.Message{Kind: protocol.KindMessage,
 		Target: protocol.Target{Type: protocol.TargetRoom, ID: room}, Name: name, Body: body})
 	return err
 }
 
-// loseRooms closes every room after the connection is lost.
-func (s *session) loseRooms() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, w := range s.rooms {
-		w.jobs.push(lostJob{})
+func (h *gameHost) removeRoom(w *roomWorker) {
+	h.mu.Lock()
+	if h.rooms[w.room.id] == w {
+		delete(h.rooms, w.room.id)
 	}
-}
-
-func (s *session) removeRoom(w *roomWorker) {
-	s.mu.Lock()
-	if s.rooms[w.room.id] == w {
-		delete(s.rooms, w.room.id)
-	}
-	s.mu.Unlock()
+	h.mu.Unlock()
 }

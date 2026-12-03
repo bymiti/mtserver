@@ -32,8 +32,8 @@ type Room struct {
 // ID returns the room's ID.
 func (r *Room) ID() uint64 { return r.id }
 
-// Context returns a context that ends when the room closes or its
-// connection to the server is lost.
+// Context returns a context that ends when the room closes, or is lost
+// with its connection to the server.
 func (r *Room) Context() context.Context { return r.ctx }
 
 // Store returns the game's store, whose keys live in the game's own

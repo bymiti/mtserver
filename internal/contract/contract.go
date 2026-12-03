@@ -7,6 +7,8 @@
 // one room carry that room as their target; the others have no target.
 package contract
 
+import "time"
+
 // Version is the game contract version this build speaks.
 const Version uint64 = 1
 
@@ -28,6 +30,17 @@ const (
 	// name, game_version, state_version, tick_ms}. It is the first message
 	// on every connection.
 	Describe = "game.describe"
+	// Detach tells a game process that the core is handing its rooms to
+	// a core that takes over: request, no target, null → null. The game
+	// keeps its rooms when the connection then closes, for the next
+	// connection to attach, until DetachTimeout passes.
+	Detach = "game.detach"
+	// Attach takes over a game process's rooms after a detach: request,
+	// no target, {rooms: [room IDs]} → {rooms: [room IDs]}. It follows
+	// describe on the next connection. The game keeps the rooms both
+	// lists name and closes its other rooms as lost; the reply lists the
+	// rooms it kept.
+	Attach = "game.attach"
 	// RoomCreated tells the game about a new room: request, room target,
 	// {options} → null, where options is the body of the client's create
 	// request. An error refuses the room.
@@ -54,6 +67,11 @@ const (
 	// Timer tells the game a timer it set has fired: message, room target,
 	// {timer, name}.
 	Timer = "timer"
+	// RoomSync asks the game to answer once it has handled every event
+	// about the room sent before: request, room target, null → null. What
+	// those events made the game send reaches the core before the answer.
+	// The core sends it before handing a room over to another core.
+	RoomSync = "room.sync"
 )
 
 // Host calls, sent by a game to the core.
@@ -156,3 +174,7 @@ const (
 	ReasonGameLost = "game_lost" // its game process stopped or dropped the connection
 	ReasonClosed   = "closed"    // the game closed it without a reason
 )
+
+// DetachTimeout is how long a game process keeps its rooms after a
+// detach while no core attaches to them.
+const DetachTimeout = 60 * time.Second

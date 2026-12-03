@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -33,6 +34,21 @@ func TestLoadConfig(t *testing.T) {
 	}
 	if cfg.tcpAddr != defaultTCPAddr || cfg.wsAddr != defaultWSAddr {
 		t.Fatalf("default listen addresses: %+v", cfg)
+	}
+}
+
+func TestLoadConfigListsWebSocketOrigins(t *testing.T) {
+	cfg, err := loadConfig(envMap(map[string]string{
+		envPostgresURL: "postgres://pg",
+		envRedisURL:    "redis://rd",
+		envWSOrigins:   " game.example.com, *.example.org ,,",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"game.example.com", "*.example.org"}
+	if !slices.Equal(cfg.wsOrigins, want) {
+		t.Fatalf("wsOrigins = %q, want %q", cfg.wsOrigins, want)
 	}
 }
 

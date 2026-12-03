@@ -55,9 +55,10 @@ func run(ctx context.Context, getenv func(string) string, logger *slog.Logger) e
 	}()
 
 	gw, err := gateway.New(gateway.Config{
-		Bus:      bus.NewLocal(),
-		Sessions: gateway.NewSessionStore(rdb, ""),
-		Logger:   logger,
+		Bus:              bus.NewLocal(),
+		Sessions:         gateway.NewSessionStore(rdb, ""),
+		Logger:           logger,
+		WebSocketOrigins: cfg.wsOrigins,
 	})
 	if err != nil {
 		return err

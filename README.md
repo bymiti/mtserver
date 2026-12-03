@@ -24,7 +24,9 @@ go run ./cmd/gopherserver
 ```
 
 Clients connect over TCP on port 7300 and over WebSocket on port 7301. Set
-`GOPHERSERVER_TCP_ADDR` and `GOPHERSERVER_WS_ADDR` to listen elsewhere.
+`GOPHERSERVER_TCP_ADDR` and `GOPHERSERVER_WS_ADDR` to listen elsewhere, and
+`GOPHERSERVER_WS_ORIGINS` to a comma-separated list of host patterns (such as
+`game.example.com`) to let browser pages from other origins connect.
 
 Run the tests, including the integration tests against the compose stack:
 

@@ -100,8 +100,8 @@ nothing.
   the session is in get the message `user.vars.changed` from that room with
   `{player, vars}`. While one of those rooms has more lobby events waiting
   than the core's room buffer (256), the change gets `rate_limited` and
-  changes nothing. They end with the session, and with the core: a
-  session resumed on the next core starts with none.
+  changes nothing. They end with the session. An update hands them over to the
+  next core; a session resumed after a core crash starts with none.
 
 ## Matchmaking
 
@@ -145,7 +145,7 @@ be set.
   a one-way message too.
 - **Admin broadcasts.** A session becomes an admin by logging in with the
   token in `GOPHERSERVER_ADMIN_TOKEN`, at least 16 bytes long, and stays one
-  until it ends or the core stops; a session resumed on the next core logs
-  in again. With no token set, no session can. Every live session then
-  gets the message `admin.message` from the server, with the broadcast's
-  `body` as its body.
+  until it ends; an update hands that over to the next core, but a session
+  resumed after a core crash logs in again. With no token set, no session
+  can. Every live session then gets the message `admin.message` from the
+  server, with the broadcast's `body` as its body.

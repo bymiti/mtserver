@@ -13,9 +13,16 @@ import (
 // lostJob closes a room whose connection to the server is lost.
 type lostJob struct{}
 
-// jobQueue is an unbounded FIFO of room jobs, so the connection reader
-// never waits on a room, which may itself wait on the reader for the
-// answer to a host call.
+// maxWaitingJobs bounds a room's queue for the one-way player messages
+// that clients send at their own pace. Past it, such a message is
+// dropped. Every other job is queued: the server bounds those itself, as
+// it waits for the answer to each request and sends core events at its
+// own pace.
+const maxWaitingJobs = 1024
+
+// jobQueue is a FIFO of room jobs that never blocks, so the connection
+// reader never waits on a room, which may itself wait on the reader for
+// the answer to a host call.
 type jobQueue struct {
 	mu     sync.Mutex
 	items  []any
@@ -24,9 +31,13 @@ type jobQueue struct {
 }
 
 // push queues job and reports false once the queue is closed.
-func (q *jobQueue) push(job any) bool {
+func (q *jobQueue) push(job any) bool { return q.pushBelow(job, -1) }
+
+// pushBelow is push for a job that is also refused while limit jobs
+// wait; a negative limit means none.
+func (q *jobQueue) pushBelow(job any, limit int) bool {
 	q.mu.Lock()
-	if q.closed {
+	if q.closed || (limit >= 0 && len(q.items) >= limit) {
 		q.mu.Unlock()
 		return false
 	}

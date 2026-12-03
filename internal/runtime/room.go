@@ -96,18 +96,32 @@ func newRoom(g *game, v *version, lnk link, info gameInfo, id uint64, sub bus.Su
 	}
 }
 
-// offer queues ev for the loop and reports whether the room was still
-// open to take it. An event offered before the room closes is either
+// Why a room refuses an event offered to it.
+var (
+	errRoomClosed = errors.New("the room closed")
+	errRoomBusy   = errors.New("the room has too many events waiting")
+)
+
+// offer queues ev, an event a client caused, for the loop. It fails with
+// errRoomClosed once the room has closed, and with errRoomBusy while
+// RoomBuffer events already wait, so clients cannot grow the queue without
+// bound. The core's own events always queue. An event offered before the room closes is either
 // handled or answered by finish.
-func (r *room) offer(ev any) bool {
+func (r *room) offer(ev any) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed {
-		return false
+		return errRoomClosed
 	}
-	r.events.push(ev)
-	return true
+	if !r.events.pushBelow(ev, r.g.rt.cfg.RoomBuffer) {
+		return errRoomBusy
+	}
+	return nil
 }
+
+// busy reports whether offer would refuse an event for having too many
+// waiting.
+func (r *room) busy() bool { return r.events.len() >= r.g.rt.cfg.RoomBuffer }
 
 func (r *room) target() protocol.Target { return roomTarget(r.id) }
 func (r *room) address() bus.Address    { return bus.Room(r.id) }

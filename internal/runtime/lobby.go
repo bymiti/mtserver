@@ -51,7 +51,9 @@ func (rt *Runtime) serverRequest(session string, m protocol.Message) (any, *prot
 	a := contract.ReadArgs(m.Body)
 	switch m.Name {
 	case contract.ClientSetUserVars:
-		if err := rt.setUserVars(session, a.Any("vars")); err != nil {
+		if err := rt.setUserVars(session, a.Any("vars")); errors.Is(err, errRoomBusy) {
+			return nil, fail(protocol.CodeRateLimited, err.Error())
+		} else if err != nil {
 			return nil, fail(protocol.CodeBadRequest, err.Error())
 		}
 	case contract.ClientUserMessage:
@@ -94,8 +96,16 @@ func (rt *Runtime) serverRequest(session string, m protocol.Message) (any, *prot
 }
 
 // setUserVars applies a change to session's user variables and tells the
-// other players of every room the session is in.
+// other players of every room the session is in. While one of those rooms
+// has too many events waiting, it changes nothing and fails with
+// errRoomBusy.
 func (rt *Runtime) setUserVars(session string, change any) error {
+	rooms := rt.roomsOf(session)
+	for _, r := range rooms {
+		if r.busy() {
+			return errRoomBusy
+		}
+	}
 	var cm map[string]any
 	var err error
 	rt.updateUser(session, func(u *user) {
@@ -108,17 +118,30 @@ func (rt *Runtime) setUserVars(session string, change any) error {
 		return err
 	}
 	ev := userVarsChanged{player: session, change: cm}
+	for _, r := range rooms {
+		// The room was not busy just now; quick joins and the core's own
+		// events may have filled it since.
+		if err := r.offer(ev); errors.Is(err, errRoomBusy) {
+			rt.cfg.Logger.Warn("user variables change not told to a busy room", "room", r.id, "player", session)
+		}
+	}
+	return nil
+}
+
+// roomsOf returns the rooms session's player is in.
+func (rt *Runtime) roomsOf(session string) []*room {
+	var out []*room
 	for _, g := range rt.games {
 		g.mu.Lock()
 		rooms := g.roomsLocked()
 		g.mu.Unlock()
 		for _, r := range rooms {
 			if r.isMember(session) {
-				r.offer(ev)
+				out = append(out, r)
 			}
 		}
 	}
-	return nil
+	return out
 }
 
 // updateUser changes what the lobby keeps about session. A session that

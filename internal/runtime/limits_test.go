@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -111,4 +112,101 @@ func TestTickBatchLimits(t *testing.T) {
 			t.Fatalf("the tick carried %d and refused %d, want 1 and 0", carried, refused)
 		}
 	})
+}
+
+// answerTo returns the answer to p's request id, keeping other messages
+// for next.
+func (p *player) answerTo(id uint64) protocol.Message {
+	p.t.Helper()
+	for i, m := range p.queue {
+		if m.ReplyTo == id {
+			p.queue = append(p.queue[:i], p.queue[i+1:]...)
+			return m
+		}
+	}
+	deadline := time.After(10 * time.Second)
+	for {
+		select {
+		case e := <-p.sub.C():
+			if e.Message.ReplyTo == id {
+				return e.Message
+			}
+			p.queue = append(p.queue, e.Message)
+		case <-deadline:
+			p.t.Fatalf("no answer to %d", id)
+		}
+	}
+}
+
+// TestRoomEventsBounded holds a room's loop with a slow request while
+// clients send it lobby events: past RoomBuffer waiting, a user variables
+// change is refused with rate_limited and changes nothing, and a quick
+// join into the room is refused the same way. Once the room catches up,
+// both work again.
+func TestRoomEventsBounded(t *testing.T) {
+	const buffer = 2
+	e := startRuntimeWith(t, func(c *Config) { c.RoomBuffer = buffer }, spawnSpec(socketDir(t), 1, "probe", 0))
+	ada, bob, cy := e.player(t, "ada"), e.player(t, "bob"), e.player(t, "cy")
+	id := ada.createRoom(1, nil)
+	room := bus.Room(id)
+	bob.join(room)
+
+	sleep, err := ada.publish(room, protocol.KindRequest, "sleep", map[string]any{"ms": uint64(1500)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond) // the loop is in the game's call
+	vars := func(n int) map[string]any { return map[string]any{"vars": map[string]any{"n": uint64(n)}} }
+	for i := range buffer {
+		wantReply(t, bob.request(bus.Server, contract.ClientSetUserVars, vars(i)))
+	}
+	wantError(t, bob.request(bus.Server, contract.ClientSetUserVars, vars(99)), protocol.CodeRateLimited)
+	if got := e.rt.userVars("bob")["n"]; got != uint64(buffer-1) {
+		t.Fatalf("a refused change set n to %v", got)
+	}
+	quick := map[string]any{"create": map[string]any{}}
+	wantError(t, cy.request(bus.Game(1), contract.ClientQuickJoin, quick), protocol.CodeRateLimited)
+
+	wantReply(t, ada.answerTo(sleep))
+	for range buffer {
+		ada.expect(contract.ClientUserVarsChanged)
+	}
+	wantReply(t, bob.request(bus.Server, contract.ClientSetUserVars, vars(7)))
+	ada.expect(contract.ClientUserVarsChanged)
+	// The room is full for the probe, so the quick join creates a room.
+	body, _ := wantReply(t, cy.request(bus.Game(1), contract.ClientQuickJoin, quick)).(map[string]any)
+	if got, _ := body["room"].(uint64); got == 0 || got == id {
+		t.Fatalf("quick joined %v, want a new room", body)
+	}
+}
+
+// TestRoomCreationsBounded sends a game more slow room creations at once
+// than RoomBuffer: the ones past it are refused with rate_limited, and
+// the others create their rooms.
+func TestRoomCreationsBounded(t *testing.T) {
+	const buffer = 2
+	e := startRuntimeWith(t, func(c *Config) { c.RoomBuffer = buffer }, spawnSpec(socketDir(t), 1, "probe", 0))
+	e.player(t, "first").createRoom(1, nil) // the game is up
+	players := make([]*player, buffer+1)
+	ids := make([]uint64, len(players))
+	for i := range players {
+		players[i] = e.player(t, fmt.Sprintf("p%d", i))
+		var err error
+		if ids[i], err = players[i].publish(bus.Game(1), protocol.KindRequest, contract.ClientCreateRoom, "slow"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	created, refused := 0, 0
+	for i, p := range players {
+		m := p.answerTo(ids[i])
+		if m.Kind == protocol.KindReply {
+			created++
+			continue
+		}
+		wantError(t, m, protocol.CodeRateLimited)
+		refused++
+	}
+	if created != buffer || refused != 1 {
+		t.Fatalf("%d rooms created and %d refused, want %d and 1", created, refused, buffer)
+	}
 }

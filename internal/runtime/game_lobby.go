@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -28,17 +29,27 @@ type createSpec struct {
 // is shutting down.
 func (g *game) startCreate(e bus.Envelope, c createSpec) {
 	g.mu.Lock()
-	closing := g.closing
-	if !closing {
+	closing, busy := g.closing, g.creating >= g.rt.cfg.RoomBuffer
+	if !closing && !busy {
+		g.creating++
 		g.work.Add(1)
 	}
 	g.mu.Unlock()
-	if closing {
+	switch {
+	case closing:
 		g.rt.replyError(e, protocol.ErrorBody{Code: protocol.CodeInternal, Text: "the game is shutting down"})
+		return
+	case busy:
+		g.rt.replyError(e, protocol.ErrorBody{Code: protocol.CodeRateLimited, Text: "too many rooms are being created"})
 		return
 	}
 	go func() {
-		defer g.work.Done()
+		defer func() {
+			g.mu.Lock()
+			g.creating--
+			g.mu.Unlock()
+			g.work.Done()
+		}()
 		g.createRoom(e, c)
 	}()
 }
@@ -131,7 +142,12 @@ func (g *game) quickJoin(ev quickJoin) {
 		if r == nil {
 			break
 		}
-		if r.offer(ev) {
+		err := r.offer(ev)
+		if err == nil {
+			return
+		}
+		if errors.Is(err, errRoomBusy) {
+			g.rt.replyError(ev.e, protocol.ErrorBody{Code: protocol.CodeRateLimited, Text: err.Error()})
 			return
 		}
 		ev.tried = append(ev.tried, r.id)

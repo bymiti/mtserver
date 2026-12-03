@@ -173,6 +173,12 @@ func (h *gameHost) dispatch(m protocol.Message) (detach bool) {
 		h.rooms[id] = w
 	}
 	h.mu.Unlock()
+	if w != nil && m.Kind == protocol.KindMessage && m.Name == contract.PlayerMessage {
+		if !w.jobs.pushBelow(m, maxWaitingJobs) {
+			h.logger.Warn("player message dropped: the room has too many waiting", "room", id)
+		}
+		return false
+	}
 	if w == nil || !w.jobs.push(m) {
 		h.reply(m, nil, &Error{Code: CodeNotFound, Message: "no such room"})
 	}

@@ -119,7 +119,10 @@ type Config struct {
 	// it is killed.
 	StopTimeout time.Duration
 	// RoomBuffer is how many client messages wait for a room before
-	// senders block.
+	// senders block. It also bounds what else clients make wait: the
+	// lobby events waiting for a room (quick joins and user variable
+	// changes), and the room creations under way for a game. A client
+	// past either bound gets rate_limited.
 	RoomBuffer int
 }
 

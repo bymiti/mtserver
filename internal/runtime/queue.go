@@ -2,9 +2,10 @@ package runtime
 
 import "sync"
 
-// queue is an unbounded FIFO that never blocks its producers, so a
-// connection reader handing events to a room cannot stall behind a room
-// that waits on that same reader.
+// queue is a FIFO that never blocks its producers, so a connection reader
+// handing events to a room cannot stall behind a room that waits on that
+// same reader. push always queues, for producers the core itself bounds;
+// pushBelow refuses past a limit, for producers clients drive.
 type queue[T any] struct {
 	mu     sync.Mutex
 	items  []T
@@ -19,6 +20,24 @@ func (q *queue[T]) push(v T) {
 	q.mu.Lock()
 	q.items = append(q.items, v)
 	q.mu.Unlock()
+	q.wake()
+}
+
+// pushBelow queues v unless limit items are already queued, and reports
+// whether it did.
+func (q *queue[T]) pushBelow(v T, limit int) bool {
+	q.mu.Lock()
+	if len(q.items) >= limit {
+		q.mu.Unlock()
+		return false
+	}
+	q.items = append(q.items, v)
+	q.mu.Unlock()
+	q.wake()
+	return true
+}
+
+func (q *queue[T]) wake() {
 	select {
 	case q.signal <- struct{}{}:
 	default:

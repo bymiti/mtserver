@@ -44,6 +44,7 @@ type game struct {
 	lastN    uint64     // the number of the last version loaded
 	rooms    map[uint64]*room
 	closing  bool
+	creating int            // room creations under way, at most RoomBuffer
 	work     sync.WaitGroup // room creations and room loops
 }
 

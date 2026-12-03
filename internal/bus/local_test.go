@@ -149,3 +149,33 @@ func TestBlockedPublisherStallsOnlyItsAddress(t *testing.T) {
 	}
 	full.Close()
 }
+
+// TestUnreliableDropsWhenFull checks that an unreliable envelope never
+// waits: it is delivered while the buffer has room and dropped with
+// ErrDropped once it is full, while a reliable one waits.
+func TestUnreliableDropsWhenFull(t *testing.T) {
+	b := NewLocal()
+	sub, err := b.Subscribe(Room(1), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	e := Envelope{From: Session("s"), To: Room(1), Unreliable: true,
+		Message: protocol.Message{Kind: protocol.KindMessage, Name: "m"}}
+	// Room in the buffer: delivered even with a context that has ended.
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := b.Publish(ended, e); err != nil {
+		t.Fatalf("publish with room: %v", err)
+	}
+	start := time.Now()
+	if err := b.Publish(t.Context(), e); !errors.Is(err, ErrDropped) {
+		t.Fatalf("publish to a full buffer: %v, want ErrDropped", err)
+	}
+	if took := time.Since(start); took > time.Second {
+		t.Fatalf("an unreliable publish waited %v", took)
+	}
+	if got := <-sub.C(); !got.Unreliable {
+		t.Fatal("the envelope lost its unreliable mark")
+	}
+}

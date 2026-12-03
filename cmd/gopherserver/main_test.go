@@ -35,7 +35,7 @@ func TestLoadConfig(t *testing.T) {
 	if cfg.postgresURL != "postgres://pg" || cfg.redisURL != "redis://rd" {
 		t.Fatalf("loadConfig returned %+v", cfg)
 	}
-	if cfg.tcpAddr != defaultTCPAddr || cfg.wsAddr != defaultWSAddr || cfg.storeSocket != "" {
+	if cfg.tcpAddr != defaultTCPAddr || cfg.wsAddr != defaultWSAddr || cfg.udpAddr != defaultUDPAddr || cfg.storeSocket != "" {
 		t.Fatalf("default listen addresses: %+v", cfg)
 	}
 }
@@ -85,6 +85,7 @@ func TestRunStopsOnCancel(t *testing.T) {
 			envRedisURL:    redisURL,
 			envTCPAddr:     "127.0.0.1:0",
 			envWSAddr:      "127.0.0.1:0",
+			envUDPAddr:     "127.0.0.1:0",
 		}), logger, nil)
 	}()
 

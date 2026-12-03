@@ -27,12 +27,16 @@ type Server struct {
 	cfg    Config
 	router *router.Router
 
+	// udp is the datagram socket Serve reads, or nil without one.
+	udp *net.UDPConn
+
 	mu       sync.Mutex
 	closing  bool
 	conns    map[*conn]struct{}
 	sessions map[string]*session
-	wg       sync.WaitGroup // every goroutine the server starts
-	connWG   sync.WaitGroup // connections still being served
+	bindings map[uint64]*udpBinding // by binding ID
+	wg       sync.WaitGroup         // every goroutine the server starts
+	connWG   sync.WaitGroup         // connections still being served
 
 	// restoreMu serializes restoring saved sessions, so two resumes of one
 	// session cannot both build it.
@@ -50,18 +54,42 @@ func New(cfg Config) (*Server, error) {
 		router:   router.New(cfg.Bus),
 		conns:    make(map[*conn]struct{}),
 		sessions: make(map[string]*session),
+		bindings: make(map[uint64]*udpBinding),
 	}, nil
 }
 
-// Serve accepts clients on the TCP listener and the WebSocket listener,
-// either of which may be nil, until ctx ends or a listener fails. It then
+// Listeners are the sockets a Server serves clients on. Any may be nil,
+// but not all of them.
+type Listeners struct {
+	TCP       net.Listener
+	WebSocket net.Listener
+	// UDP carries datagrams for sessions that bind to it over one of the
+	// others; it serves no session on its own.
+	UDP *net.UDPConn
+}
+
+// Serve accepts clients on the TCP and WebSocket listeners and reads
+// datagrams on the UDP socket until ctx ends or a listener fails. It then
 // shuts down gracefully: it stops accepting, saves each session's state to
 // Redis, sends every client a bye that asks it to resume later, waits up to
-// Config.ShutdownTimeout for those to go out and drops whatever is left. Serve closes both listeners. It returns
-// nil after a shutdown caused by ctx, or the listener's error.
-func (s *Server) Serve(ctx context.Context, tcp, ws net.Listener) error {
+// Config.ShutdownTimeout for those to go out and drops whatever is left.
+// Serve closes every listener. It returns nil after a shutdown caused by
+// ctx, or the listener's error. Serve runs once per Server.
+func (s *Server) Serve(ctx context.Context, l Listeners) error {
+	tcp, ws := l.TCP, l.WebSocket
 	if tcp == nil && ws == nil {
-		return errors.New("gateway: no listener to serve")
+		if l.UDP != nil {
+			_ = l.UDP.Close()
+		}
+		return errors.New("gateway: no TCP or WebSocket listener to serve")
+	}
+	if l.UDP != nil {
+		s.mu.Lock()
+		s.udp = l.UDP
+		s.mu.Unlock()
+		if !s.goTracked(func() { s.serveUDP(l.UDP) }) {
+			_ = l.UDP.Close()
+		}
 	}
 	errc := make(chan error, 2)
 	var httpSrv *http.Server
@@ -87,7 +115,7 @@ func (s *Server) Serve(ctx context.Context, tcp, ws net.Listener) error {
 	case <-ctx.Done():
 	case err = <-errc:
 	}
-	s.shutdown(tcp, httpSrv)
+	s.shutdown(tcp, httpSrv, l.UDP)
 	return err
 }
 
@@ -136,7 +164,7 @@ func (s *Server) serveWebSocket(w http.ResponseWriter, r *http.Request) {
 // shutdown runs the graceful stop described on Serve. Each session's state
 // is saved to Redis before its client gets the bye, so a client that
 // resumes on the next server at once finds it there.
-func (s *Server) shutdown(tcp net.Listener, httpSrv *http.Server) {
+func (s *Server) shutdown(tcp net.Listener, httpSrv *http.Server, udp *net.UDPConn) {
 	s.mu.Lock()
 	s.closing = true
 	conns := make([]*conn, 0, len(s.conns))
@@ -154,6 +182,9 @@ func (s *Server) shutdown(tcp net.Listener, httpSrv *http.Server) {
 	}
 	if httpSrv != nil {
 		_ = httpSrv.Close()
+	}
+	if udp != nil {
+		_ = udp.Close()
 	}
 
 	bye, _ := protocol.Bye{Reason: "shutdown", Resume: true}.Message()
@@ -267,6 +298,7 @@ func (s *Server) removeSession(ss *session) {
 	if s.sessions[ss.id] == ss {
 		delete(s.sessions, ss.id)
 	}
+	s.removeBindingLocked(ss)
 	s.mu.Unlock()
 }
 

@@ -77,12 +77,11 @@ payload must be one complete DEFLATE stream with nothing after it.
 The header is kept on message-based transports so every transport uses the
 same flags and limits.
 
-Version 1 runs only over transports that deliver every frame, once and in
+A session runs only over transports that deliver every frame, once and in
 order. Message IDs, acknowledgements and replay rely on that: acknowledging
-the highest `id` received acknowledges every lower one. Version 1 defines no
-datagram transport such as UDP. One needs its own rules for binding a
-datagram to a session, authenticating each datagram, acknowledging with gaps
-and a frame limit that fits a datagram, and is left to a later version.
+the highest `id` received acknowledges every lower one. UDP carries no
+session of its own; it carries [datagrams](#datagrams) beside a session's
+connection.
 
 ### Example
 
@@ -93,6 +92,84 @@ A frame holding the string value `"hi"` (`07 02 68 69`):
 00            no flags
 07 02 68 69   payload
 ```
+
+## Datagrams
+
+Beside its connection, a session can send and receive one-way messages
+over UDP, for real-time traffic where the newest message matters more than
+every message. Datagrams may be lost, duplicated or reordered on the way;
+the session itself, with its numbering and replay, stays on the
+connection.
+
+### Binding
+
+The client sends the request `udp.bind`, with no target and a null body,
+on its connection. The reply's body is a map:
+
+| Key | Type | Meaning |
+|---|---|---|
+| `binding` | uint | Binding ID, ≥ 1, carried in every datagram |
+| `key` | bytes | 32-byte key that authenticates the binding's datagrams |
+| `port` | uint | The server's UDP port, on the host the client connected to |
+
+- A server without UDP answers `not_found`.
+- A new `udp.bind` replaces the session's binding; datagrams of the old one
+  are dropped.
+- A binding ends with its session and lives only on the server that made
+  it. A client binds again after every resume.
+
+### Format
+
+```
++--------------+-----------------+---------+----------+
+| direction: 1 | binding: uint64 | message | tag: 16  |
++--------------+-----------------+---------+----------+
+```
+
+- `direction` is `01` from client to server and `02` from server to
+  client.
+- `binding` is the binding ID.
+- `message` is one message as in [Messages](#messages), with no frame
+  header. It must be a one-way message (kind 7), and its `id` is the
+  datagram's sequence number.
+- `tag` is the first 16 bytes of HMAC-SHA256, keyed with the binding's key,
+  over everything before it.
+- A datagram is at most **1200 bytes**, header and tag included, so that it
+  fits a typical path MTU without fragmentation.
+
+### Sequence numbers
+
+Each side numbers the datagrams it sends on a binding from 1, apart from
+the session's message IDs. Datagrams are never acknowledged or replayed. A
+receiver takes each sequence number once: a number above the highest it
+has taken, or one up to 63 below it that it has not taken yet. It drops
+older numbers and numbers it has taken.
+
+### Address
+
+The server sends a binding's datagrams to the address that the latest
+datagram it took for that binding came from, so a client behind a NAT that
+changes its port keeps getting them. Until one arrives, the server sends
+none. After binding, a client sends the datagram `udp.ping`, with no target
+and any body, until it gets `udp.pong` back with the same body; that tells
+the server its address and shows that datagrams get through.
+
+### Delivery
+
+- **Dropped without an answer:** a datagram for an unknown binding, in the
+  wrong direction, with a bad tag, with a sequence number already taken or
+  too old, over 1200 bytes, or carrying anything but a one-way message.
+- **Client to server.** A datagram's message reaches its target as a one-way
+  message sent on the connection would, except that it is not numbered with
+  the session's messages, and a target too busy to take it drops it rather
+  than wait. A failure such as an unknown target comes back as an
+  unsolicited error on the connection, as it would for a one-way message
+  sent there.
+- **Server to client.** Rooms may send messages unreliably
+  ([game-contract.md](game-contract.md#host-calls)). Such a message goes in
+  a datagram when the session has a binding whose address the server knows
+  and the message fits; otherwise it goes on the connection like any other.
+  A session too busy to take it drops it.
 
 ## Values
 

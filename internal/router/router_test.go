@@ -121,3 +121,44 @@ func TestServerTarget(t *testing.T) {
 		t.Fatalf("client got %+v", e)
 	}
 }
+
+// TestUnreliableBothWays checks that unreliable deliveries carry the mark
+// and drop at once when the receiver is full.
+func TestUnreliableBothWays(t *testing.T) {
+	b := bus.NewLocal()
+	r := New(b)
+	room, err := b.Subscribe(bus.Room(5), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(room.Close)
+	sess, err := b.Subscribe(bus.Session("s1"), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(sess.Close)
+
+	in := protocol.Message{Kind: protocol.KindMessage, ID: 9, Name: "move",
+		Target: protocol.Target{Type: protocol.TargetRoom, ID: 5}}
+	for i, want := range []error{nil, bus.ErrDropped} {
+		if err := r.FromClientUnreliable("s1", in); !errors.Is(err, want) {
+			t.Fatalf("from client %d: %v, want %v", i, err, want)
+		}
+	}
+	if e := <-room.C(); !e.Unreliable || e.From != bus.Session("s1") {
+		t.Fatalf("room got %+v", e)
+	}
+	out := protocol.Message{Kind: protocol.KindMessage, Name: "state"}
+	for i, want := range []error{nil, bus.ErrDropped} {
+		if err := r.ToClientUnreliable(bus.Room(5), "s1", out); !errors.Is(err, want) {
+			t.Fatalf("to client %d: %v, want %v", i, err, want)
+		}
+	}
+	if e := <-sess.C(); !e.Unreliable || e.Message.Target != (protocol.Target{Type: protocol.TargetRoom, ID: 5}) {
+		t.Fatalf("session got %+v", e)
+	}
+	if err := r.FromClientUnreliable("s1", protocol.Message{Kind: protocol.KindMessage, ID: 1, Name: "x",
+		Target: protocol.Target{Type: protocol.TargetRoom, ID: 6}}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("no such room: %v", err)
+	}
+}

@@ -16,6 +16,7 @@ const (
 	envRedisURL    = "GOPHERSERVER_REDIS_URL"
 	envTCPAddr     = "GOPHERSERVER_TCP_ADDR"
 	envWSAddr      = "GOPHERSERVER_WS_ADDR"
+	envUDPAddr     = "GOPHERSERVER_UDP_ADDR"
 	envWSOrigins   = "GOPHERSERVER_WS_ORIGINS"
 	envStoreSocket = "GOPHERSERVER_STORE_SOCKET"
 	envGames       = "GOPHERSERVER_GAMES"
@@ -26,6 +27,7 @@ const (
 const (
 	defaultTCPAddr = ":7300"
 	defaultWSAddr  = ":7301"
+	defaultUDPAddr = ":7302"
 )
 
 type config struct {
@@ -33,6 +35,7 @@ type config struct {
 	redisURL    string
 	tcpAddr     string // client TCP listen address
 	wsAddr      string // client WebSocket listen address
+	udpAddr     string // client datagram listen address
 	// wsOrigins lists the host patterns of the browser origins allowed to
 	// open WebSocket connections besides the server's own host.
 	wsOrigins []string
@@ -55,6 +58,7 @@ func loadConfig(getenv func(string) string) (config, error) {
 		redisURL:    getenv(envRedisURL),
 		tcpAddr:     getenv(envTCPAddr),
 		wsAddr:      getenv(envWSAddr),
+		udpAddr:     getenv(envUDPAddr),
 		storeSocket: getenv(envStoreSocket),
 		adminToken:  getenv(envAdminToken),
 	}
@@ -63,6 +67,9 @@ func loadConfig(getenv func(string) string) (config, error) {
 	}
 	if cfg.wsAddr == "" {
 		cfg.wsAddr = defaultWSAddr
+	}
+	if cfg.udpAddr == "" {
+		cfg.udpAddr = defaultUDPAddr
 	}
 	for o := range strings.SplitSeq(getenv(envWSOrigins), ",") {
 		if o = strings.TrimSpace(o); o != "" {

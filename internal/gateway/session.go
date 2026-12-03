@@ -62,6 +62,7 @@ type session struct {
 	lastTouch time.Time // when the token's time to live was last reset
 	expiry    *time.Timer
 	ended     bool
+	udp       *udpBinding // the session's datagram binding, if any
 }
 
 // pump moves messages from the bus into the session until it ends. A
@@ -70,6 +71,9 @@ type session struct {
 func (s *session) pump() {
 	defer close(s.pumpDone)
 	for e := range s.sub.C() {
+		if e.Unreliable && s.sendUnreliable(e.Message) {
+			continue
+		}
 		err := s.send(e.Message)
 		if err == nil || errors.Is(err, errSessionEnded) {
 			continue

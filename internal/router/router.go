@@ -58,11 +58,22 @@ func AddressTarget(a bus.Address) (protocol.Target, bool) {
 // or server its target names. It fails with ErrNotFound when nothing
 // answers for it.
 func (r *Router) FromClient(ctx context.Context, sessionID string, m protocol.Message) error {
+	return r.fromClient(ctx, sessionID, m, false)
+}
+
+// FromClientUnreliable delivers a one-way message a client sent in a
+// datagram, as FromClient does, except that it never waits: a receiver
+// whose buffer is full drops it with bus.ErrDropped.
+func (r *Router) FromClientUnreliable(sessionID string, m protocol.Message) error {
+	return r.fromClient(context.Background(), sessionID, m, true)
+}
+
+func (r *Router) fromClient(ctx context.Context, sessionID string, m protocol.Message, unreliable bool) error {
 	to, ok := TargetAddress(m.Target)
 	if !ok {
 		return fmt.Errorf("%w: target %+v", ErrNotFound, m.Target)
 	}
-	err := r.bus.Publish(ctx, bus.Envelope{From: bus.Session(sessionID), To: to, Message: m})
+	err := r.bus.Publish(ctx, bus.Envelope{From: bus.Session(sessionID), To: to, Message: m, Unreliable: unreliable})
 	if errors.Is(err, bus.ErrNoRoute) {
 		return fmt.Errorf("%w: %w", ErrNotFound, err)
 	}
@@ -75,13 +86,25 @@ func (r *Router) FromClient(ctx context.Context, sessionID string, m protocol.Me
 // messages to a client, and its ID is left for the gateway to assign. It
 // fails with ErrNotFound when the session is gone.
 func (r *Router) ToClient(ctx context.Context, from bus.Address, sessionID string, m protocol.Message) error {
+	return r.toClient(ctx, from, sessionID, m, false)
+}
+
+// ToClientUnreliable delivers a one-way message as ToClient does, marked
+// unreliable: the session sends it in a datagram when its client has
+// bound one, and a session whose buffer is full drops it at once with
+// bus.ErrDropped instead of waiting.
+func (r *Router) ToClientUnreliable(from bus.Address, sessionID string, m protocol.Message) error {
+	return r.toClient(context.Background(), from, sessionID, m, true)
+}
+
+func (r *Router) toClient(ctx context.Context, from bus.Address, sessionID string, m protocol.Message, unreliable bool) error {
 	src, ok := AddressTarget(from)
 	if !ok {
 		return fmt.Errorf("router: %q is not a room, game or the server", from)
 	}
 	m.Target = src
 	m.ID = 0
-	err := r.bus.Publish(ctx, bus.Envelope{From: from, To: bus.Session(sessionID), Message: m})
+	err := r.bus.Publish(ctx, bus.Envelope{From: from, To: bus.Session(sessionID), Message: m, Unreliable: unreliable})
 	if errors.Is(err, bus.ErrNoRoute) {
 		return fmt.Errorf("%w: %w", ErrNotFound, err)
 	}

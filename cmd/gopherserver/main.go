@@ -39,6 +39,7 @@ func runUntilSignal(logger *slog.Logger) error {
 // listening says where a started server listens.
 type listening struct {
 	tcp, ws     string // client listen addresses
+	udp         string // client datagram address
 	storeSocket string // store API socket path, or empty
 }
 
@@ -83,11 +84,17 @@ func run(ctx context.Context, getenv func(string) string, logger *slog.Logger, r
 		_ = tcp.Close()
 		return fmt.Errorf("websocket listener: %w", err)
 	}
+	pc, err := lc.ListenPacket(ctx, "udp", cfg.udpAddr)
+	if err != nil {
+		_ = tcp.Close()
+		_ = ws.Close()
+		return fmt.Errorf("udp listener: %w", err)
+	}
+	clients := gateway.Listeners{TCP: tcp, WebSocket: ws, UDP: pc.(*net.UDPConn)}
 	var storeLn net.Listener
 	if cfg.storeSocket != "" {
 		if storeLn, err = unixsock.Listen(ctx, cfg.storeSocket); err != nil {
-			_ = tcp.Close()
-			_ = ws.Close()
+			closeListeners(clients)
 			return err
 		}
 	}
@@ -113,20 +120,27 @@ func run(ctx context.Context, getenv func(string) string, logger *slog.Logger, r
 		}, cfg.games)
 	}
 	if err != nil {
-		_ = tcp.Close()
-		_ = ws.Close()
+		closeListeners(clients)
 		if storeLn != nil {
 			_ = storeLn.Close()
 		}
 		return err
 	}
-	return serve(ctx, logger, gw, rt, reg, storeAPI, tcp, ws, storeLn, ready)
+	return serve(ctx, logger, gw, rt, reg, storeAPI, clients, storeLn, ready)
+}
+
+// closeListeners closes client listeners that will not be served.
+func closeListeners(l gateway.Listeners) {
+	_ = l.TCP.Close()
+	_ = l.WebSocket.Close()
+	_ = l.UDP.Close()
 }
 
 // serve runs the started parts until ctx is done or the store API fails,
 // then stops them in order.
 func serve(ctx context.Context, logger *slog.Logger, gw *gateway.Server, rt *runtime.Runtime,
-	reg *registry.Registry, storeAPI *storeapi.Server, tcp, ws, storeLn net.Listener, ready func(listening),
+	reg *registry.Registry, storeAPI *storeapi.Server, clients gateway.Listeners, storeLn net.Listener,
+	ready func(listening),
 ) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -135,7 +149,8 @@ func serve(ctx context.Context, logger *slog.Logger, gw *gateway.Server, rt *run
 	storeCtx, stopStore := context.WithCancel(context.WithoutCancel(ctx))
 	defer stopStore()
 
-	l := listening{tcp: tcp.Addr().String(), ws: ws.Addr().String()}
+	l := listening{tcp: clients.TCP.Addr().String(), ws: clients.WebSocket.Addr().String(),
+		udp: clients.UDP.LocalAddr().String()}
 	storeDone := make(chan error, 1)
 	if storeLn != nil {
 		l.storeSocket = storeLn.Addr().String()
@@ -162,11 +177,11 @@ func serve(ctx context.Context, logger *slog.Logger, gw *gateway.Server, rt *run
 	var wg sync.WaitGroup
 	wg.Go(func() { rt.Run(ctx) })
 
-	logger.Info("gopherserver started", "tcp", l.tcp, "websocket", l.ws, "store_socket", l.storeSocket)
+	logger.Info("gopherserver started", "tcp", l.tcp, "websocket", l.ws, "udp", l.udp, "store_socket", l.storeSocket)
 	if ready != nil {
 		ready(l)
 	}
-	err := gw.Serve(ctx, tcp, ws)
+	err := gw.Serve(ctx, clients)
 	cancel()
 	wg.Wait()
 	stopReg()

@@ -103,6 +103,7 @@ func startLobbyServer(t *testing.T) testclient.Dial {
 			envRedisURL:    redisURL,
 			envTCPAddr:     "127.0.0.1:0",
 			envWSAddr:      "127.0.0.1:0",
+			envUDPAddr:     "127.0.0.1:0",
 			envStoreSocket: storeSock,
 			envAdminToken:  testAdminToken,
 			envGames:       "1:lobby:attach:" + gameSock,

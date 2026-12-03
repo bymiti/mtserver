@@ -361,6 +361,7 @@ func TestTicTacToeEndToEnd(t *testing.T) {
 			envRedisURL:    redisURL,
 			envTCPAddr:     "127.0.0.1:0",
 			envWSAddr:      "127.0.0.1:0",
+			envUDPAddr:     "127.0.0.1:0",
 			envStoreSocket: storeSock,
 			envGames: "1:tictactoe:spawn:" + bin + "," +
 				"2:tictactoe-side:attach:" + sideSock + "," +

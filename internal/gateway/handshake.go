@@ -160,6 +160,10 @@ func (c *conn) writeMessage(m protocol.Message) bool {
 // short; only a room that stays busy past the write timeout does. A request
 // or one-way message that cannot be delivered gets an error back.
 func (c *conn) route(sess *session, m protocol.Message) {
+	if isUDPBind(m) {
+		c.srv.bindUDP(sess, m)
+		return
+	}
 	ctx, cancel := c.srv.storeContext()
 	err := c.srv.router.FromClient(ctx, sess.id, m)
 	cancel()

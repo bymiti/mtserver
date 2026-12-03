@@ -11,6 +11,6 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
 
 FROM gcr.io/distroless/static:nonroot
 COPY --from=build /out/gopherserver /gopherserver
-EXPOSE 7300 7301
+EXPOSE 7300 7301 7302/udp
 USER nonroot:nonroot
 ENTRYPOINT ["/gopherserver"]

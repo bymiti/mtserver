@@ -43,7 +43,10 @@ type env struct {
 	store  *SessionStore
 	tcp    string // TCP address
 	ws     string // WebSocket URL
-	stop   func() // shuts the gateway down and waits for it; safe to repeat
+	// udpHost is the host clients send datagrams to, at the port a
+	// binding names.
+	udpHost string
+	stop    func() // shuts the gateway down and waits for it; safe to repeat
 }
 
 // redisOrSkip connects to the test Redis, or skips the test when it is not
@@ -68,6 +71,13 @@ func redisOrSkip(t *testing.T) *redis.Client {
 // Everything it starts stops when the test ends.
 func newEnv(t *testing.T, edit func(*Config)) *env {
 	t.Helper()
+	return newEnvUDP(t, edit, true)
+}
+
+// newEnvUDP starts a gateway as newEnv does, with a UDP socket only when
+// withUDP is set.
+func newEnvUDP(t *testing.T, edit func(*Config), withUDP bool) *env {
+	t.Helper()
 	rdb := redisOrSkip(t)
 	prefix := "gopherserver:test:" + runID + ":" + t.Name() + ":"
 	t.Cleanup(func() { deleteKeys(rdb, prefix) })
@@ -90,13 +100,18 @@ func newEnv(t *testing.T, edit func(*Config)) *env {
 
 	tcp := listen(t)
 	ws := listen(t)
+	var udp *net.UDPConn
+	if withUDP {
+		udp = listenUDP(t)
+		e.udpHost = "127.0.0.1"
+	}
 	e.tcp = tcp.Addr().String()
 	e.ws = "ws://" + ws.Addr().String() + "/"
 
 	startEchoRoom(t, e)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- srv.Serve(ctx, tcp, ws) }()
+	go func() { done <- srv.Serve(ctx, Listeners{TCP: tcp, WebSocket: ws, UDP: udp}) }()
 	e.stop = sync.OnceFunc(func() {
 		cancel()
 		if err := <-done; err != nil {
@@ -115,6 +130,16 @@ func listen(t *testing.T) net.Listener {
 		t.Fatal(err)
 	}
 	return ln
+}
+
+func listenUDP(t *testing.T) *net.UDPConn {
+	t.Helper()
+	var lc net.ListenConfig
+	pc, err := lc.ListenPacket(t.Context(), "udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pc.(*net.UDPConn)
 }
 
 func deleteKeys(rdb *redis.Client, prefix string) {

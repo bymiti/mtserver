@@ -63,6 +63,14 @@ func (s *localSub) deliver(ctx context.Context, e Envelope) error {
 	if s.done {
 		return fmt.Errorf("%w: %s", ErrClosed, s.addr)
 	}
+	if e.Unreliable {
+		select {
+		case s.ch <- e:
+			return nil
+		default:
+			return fmt.Errorf("%w: %s", ErrDropped, s.addr)
+		}
+	}
 	select {
 	case s.ch <- e:
 		return nil

@@ -65,6 +65,10 @@ type Envelope struct {
 	From    Address
 	To      Address
 	Message protocol.Message
+	// Unreliable marks a one-way message that may be lost: Publish drops
+	// it rather than wait for room, and a client session sends it over
+	// its datagram transport when it has one.
+	Unreliable bool
 }
 
 // Errors returned by a Bus.
@@ -75,6 +79,9 @@ var (
 	ErrAddressInUse = errors.New("bus: address already subscribed")
 	// ErrClosed reports that the receiver closed while a message waited.
 	ErrClosed = errors.New("bus: subscription closed")
+	// ErrDropped reports an unreliable envelope dropped because the
+	// subscriber's buffer was full.
+	ErrDropped = errors.New("bus: unreliable envelope dropped")
 )
 
 // Bus delivers envelopes to the one subscriber of their To address, in the
@@ -82,7 +89,8 @@ var (
 type Bus interface {
 	// Publish delivers e to its address. It waits while the subscriber's
 	// buffer is full, until ctx ends, and fails with ErrNoRoute when nothing
-	// is subscribed.
+	// is subscribed. An unreliable envelope never waits: with the buffer
+	// full it fails at once with ErrDropped.
 	Publish(ctx context.Context, e Envelope) error
 	// Subscribe receives every envelope sent to addr, buffering up to
 	// buffer envelopes. Only one subscription per address exists at a time.

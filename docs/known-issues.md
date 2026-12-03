@@ -14,6 +14,10 @@ Limits of gopherserver as it is built today.
   version it started on until it ends; there is no state migration yet.
 - **Presence is not filled.** The store can map each online player to its
   session in Redis, but the core does not record players there yet.
+- **No rate limits on clients.** Nothing limits how many connections a
+  client opens or how many requests it sends. The only limit is per room
+  tick: one-way messages past what the next tick can carry get
+  `rate_limited`. Put a proxy or firewall in front for public servers.
 - **Go is the only SDK.** Games in other languages speak the
   [game contract](game-contract.md) directly, and there is no client SDK:
   a client speaks the [protocol](protocol.md) itself. The repository's

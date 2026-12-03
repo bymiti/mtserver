@@ -1,7 +1,7 @@
 // Package store is the only way games save data. Important data (players,
 // inventory, currency, match results) goes to Postgres, and a write returns
 // only after Postgres commits it. Redis holds what can be rebuilt: session
-// and resume tokens, presence, the room directory, rate limits and caches.
+// and resume tokens, saved session state, presence and the room directory.
 package store
 
 import (

@@ -168,7 +168,9 @@ kind:1 | id:varint | reply_to:varint | target_type:1 | [target_id:varint] | name
 | `body` | Exactly one value, filling the rest of the payload. Null when there is nothing to send. |
 
 For a message from a client, the target is the destination. For a message to
-a client, it is the room or game the message comes from. Rooms and games are
+a client, it is the room, game or server the message comes from. The
+requests a game, a room and the server itself answer are in
+[game-contract.md](game-contract.md) and [lobby.md](lobby.md). Rooms and games are
 always addressed by ID. Room and game IDs start at 1; 0 names no room or game.
 
 ### Kinds

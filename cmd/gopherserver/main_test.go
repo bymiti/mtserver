@@ -165,3 +165,15 @@ func TestLoadConfigRejectsBadGames(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadConfigAdminToken(t *testing.T) {
+	env := map[string]string{envPostgresURL: "postgres://pg", envRedisURL: "redis://rd", envAdminToken: "0123456789abcdef"}
+	cfg, err := loadConfig(envMap(env))
+	if err != nil || cfg.adminToken != "0123456789abcdef" {
+		t.Fatalf("loadConfig = %+v, %v", cfg, err)
+	}
+	env[envAdminToken] = "short"
+	if _, err := loadConfig(envMap(env)); err == nil || !strings.Contains(err.Error(), envAdminToken) {
+		t.Fatalf("a short admin token got %v", err)
+	}
+}

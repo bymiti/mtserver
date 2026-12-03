@@ -92,14 +92,18 @@ room of this game that is open.
 | `timer.cancel` | request | `timer` | `cancelled` (bool): false when it had fired already |
 | `log` | message | `level` (`debug`, `info`, `warn` or `error`), `message`; room target optional | |
 | `room.close` | message | optional `reason` | |
+| `room.vars.set` | message | `vars`: the change to the room's variables ([lobby.md](lobby.md#variables)) | |
 
 - `send` and `broadcast` reach the players as messages from the room, with
   the given name and body.
+- `room.vars.set` changes the room's variables and tells its players, as
+  [lobby.md](lobby.md#variables) says; a bad change is a `bad_request`.
 - A timer fires once, as a `timer` event, unless cancelled first.
 - A host call or answer must fit the frame limit too. The Go SDK refuses
   one that does not with `ErrUnsendable` and keeps the connection; an
   answer it cannot send goes out as an `internal` error instead.
-- `send`, `broadcast`, `log` and `room.close` may also be sent as requests,
+- `send`, `broadcast`, `log`, `room.close` and `room.vars.set` may also be
+  sent as requests,
   and are then answered with null or an error (`not_found` for a player not
   in the room or a room that is not open, `bad_request` for a bad body).
 
@@ -113,9 +117,14 @@ Clients reach games and rooms through the gateway, with these requests:
 | `room.join` | the room | any | the game's answer to the join |
 | `room.leave` | the room | any | null |
 
+A `room.create` map may also carry the room's settings, a `room.join` a
+password, and the core answers more requests about rooms itself:
+[lobby.md](lobby.md) covers them. The game never sees the settings.
+
 Every other request or message a member sends to a room reaches the game as
-`player.message` (or in a `tick`). A client that is not in the room gets
-`forbidden`; a room that does not exist gets `not_found`.
+`player.message` (or in a `tick`), except names starting with `room.`,
+which are the core's. A client that is not in the room gets `forbidden`; a
+room that does not exist gets `not_found`.
 
 A room closes when the game sends `room.close`, when its last player leaves,
 when the core stops, or when its game process is lost or its WASM instance

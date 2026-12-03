@@ -85,6 +85,13 @@ func (r *Room) CancelTimer(id uint64) (bool, error) {
 	return cancelled, nil
 }
 
+// SetVars changes the room's variables, which clients see in room lists
+// and use to find rooms. A nil value deletes a variable. The room's
+// players are told what changed.
+func (r *Room) SetVars(vars map[string]any) error {
+	return r.host.notify(r.id, contract.SetRoomVars, map[string]any{"vars": vars})
+}
+
 // Close asks the server to close the room. The handler's Closing runs
 // once the server does.
 func (r *Room) Close(reason string) error {

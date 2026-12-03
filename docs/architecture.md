@@ -7,8 +7,9 @@
 > on Postgres served over a Unix socket, and the game contract
 > ([game-contract.md](game-contract.md)) with both runtimes, game processes
 > and WASM modules on wazero, the Go SDK and a tic-tac-toe example that
-> builds as either. UDP and game and core updates are not built yet, and
-> nothing feeds presence yet.
+> builds as either, and the lobby ([lobby.md](lobby.md)): room settings,
+> room and user variables, messaging and matchmaking. UDP and game and core
+> updates are not built yet, and nothing feeds presence yet.
 
 gopherserver is a multiplayer game server written in Go. Games plug in and out
 at runtime, written in any language, and the server is updated without
@@ -42,6 +43,7 @@ clients ──TCP / WebSocket / UDP── core process
                                     ├─ gateway: connections, sessions, resume
                                     ├─ router: messages to rooms by ID
                                     ├─ room registry: rooms, versions, placement
+                                    ├─ lobby: room settings, variables, messages, matchmaking
                                     └─ store API: Postgres and Redis
                                           │
                                   internal message bus
@@ -68,6 +70,11 @@ clients ──TCP / WebSocket / UDP── core process
   room directory. Room IDs come from a counter in Redis, so they stay unique
   across core restarts.
 - **Store API** is the only way a game saves data (see [Data](#data)).
+- **Lobby** answers what clients ask the core itself, beside the game:
+  room capacity, passwords and owners, room and user variables, public,
+  private and admin messages, room lists and quick join
+  ([lobby.md](lobby.md)). Rooms keep their settings and variables in
+  memory, so they last as long as the room.
 
 ## Internal message bus
 

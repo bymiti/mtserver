@@ -75,6 +75,10 @@ const (
 	Log = "log"
 	// CloseRoom closes a room: message, room target, {reason}.
 	CloseRoom = "room.close"
+	// SetRoomVars changes room variables: message, room target, {vars},
+	// where a null value deletes a variable. The room's players get
+	// ClientRoomVarsChanged.
+	SetRoomVars = "room.vars.set"
 )
 
 // Client requests the core answers, and the message it sends clients.
@@ -92,6 +96,55 @@ const (
 	// ClientRoomClosed tells each player still in a room that it closed:
 	// message from the room, {reason}.
 	ClientRoomClosed = "room.closed"
+)
+
+// Lobby requests, which the core answers itself; docs/lobby.md specifies
+// them. Every client request or message to a room whose name starts with
+// RoomPrefix is the core's and never reaches the game.
+const (
+	RoomPrefix = "room."
+
+	// ClientListRooms lists a game's rooms: request to a game target.
+	ClientListRooms = "room.list"
+	// ClientQuickJoin joins the client to an open room of a game that
+	// matches its filters, or creates one: request to a game target →
+	// {room, joined}.
+	ClientQuickJoin = "room.quick_join"
+	// ClientRoomInfo describes a room to one of its players: request to a
+	// room target.
+	ClientRoomInfo = "room.info"
+	// ClientSetRoomVars changes room variables; only the room's owner
+	// may. Request or message to a room target, {vars}.
+	ClientSetRoomVars = SetRoomVars
+	// ClientRoomSettings changes a room's capacity or password; only the
+	// room's owner may. Request or message to a room target.
+	ClientRoomSettings = "room.settings"
+	// ClientRoomMessage sends a message to every player of a room, the
+	// sender included: request or message to a room target, any body.
+	ClientRoomMessage = "room.message"
+	// ClientRoomVarsChanged tells a room's players its variables changed:
+	// message from the room, {vars} and the player who changed them.
+	ClientRoomVarsChanged = "room.vars.changed"
+	// ClientUserVarsChanged tells the other players of each room a player
+	// is in that its user variables changed: message from the room,
+	// {player, vars}.
+	ClientUserVarsChanged = "user.vars.changed"
+
+	// ClientSetUserVars changes the client's user variables: request or
+	// message to the server, {vars}.
+	ClientSetUserVars = "user.vars.set"
+	// ClientUserMessage sends a private message to another client: request
+	// or message to the server, {to, body}. The other client gets it from
+	// the server as {player, body}.
+	ClientUserMessage = "user.message"
+	// ClientAdminLogin makes the session an admin: request to the server,
+	// {token}.
+	ClientAdminLogin = "admin.login"
+	// ClientAdminBroadcast sends a message to every client session: request
+	// to the server from an admin, {body} → {sent}. Each client gets
+	// ClientAdminMessage from the server with body as its body.
+	ClientAdminBroadcast = "admin.broadcast"
+	ClientAdminMessage   = "admin.message"
 )
 
 // Reasons a room closes, besides the one a game gives in CloseRoom.

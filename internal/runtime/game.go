@@ -294,28 +294,25 @@ func (g *game) serveBus() {
 		m := e.Message
 		switch {
 		case m.Kind == protocol.KindRequest && m.Name == contract.ClientCreateRoom:
-			g.mu.Lock()
-			closing := g.closing
-			if !closing {
-				g.work.Add(1)
-			}
-			g.mu.Unlock()
-			if closing {
-				g.rt.replyError(e, protocol.ErrorBody{Code: protocol.CodeInternal, Text: "the game is shutting down"})
+			options, settings, err := parseCreate(m.Body)
+			if err != nil {
+				g.rt.replyError(e, protocol.ErrorBody{Code: protocol.CodeBadRequest, Text: err.Error()})
 				continue
 			}
-			go func() {
-				defer g.work.Done()
-				g.createRoom(e)
-			}()
+			g.startCreate(e, createSpec{options: options, settings: settings})
+		case m.Kind == protocol.KindRequest && m.Name == contract.ClientListRooms:
+			g.listRooms(e)
+		case m.Kind == protocol.KindRequest && m.Name == contract.ClientQuickJoin:
+			g.startQuickJoin(e)
 		case m.Kind == protocol.KindRequest || m.Kind == protocol.KindMessage:
 			g.rt.answerError(e, protocol.ErrorBody{Code: protocol.CodeNotFound, Text: "no such game request"})
 		}
 	}
 }
 
-// createRoom creates a room for the client that sent e and joins it.
-func (g *game) createRoom(e bus.Envelope) {
+// createRoom creates a room for the client that sent e, as c says, and
+// joins it.
+func (g *game) createRoom(e bus.Envelope, c createSpec) {
 	session, ok := e.From.SessionID()
 	if !ok {
 		return
@@ -354,7 +351,7 @@ func (g *game) createRoom(e bus.Envelope) {
 			inst.close()
 		}
 	}
-	if _, err := lnk.call(ctx, roomTarget(id), contract.RoomCreated, map[string]any{"options": e.Message.Body}); err != nil {
+	if _, err := lnk.call(ctx, roomTarget(id), contract.RoomCreated, map[string]any{"options": c.options}); err != nil {
 		if inst != nil {
 			inst.close()
 		}
@@ -368,7 +365,7 @@ func (g *game) createRoom(e bus.Envelope) {
 		g.rt.replyError(e, protocol.ErrorBody{Code: protocol.CodeInternal, Text: "the room could not open"})
 		return
 	}
-	r := newRoom(g, lnk, info, id, sub)
+	r := newRoom(g, lnk, info, id, sub, c.settings)
 	if inst != nil {
 		r.release = inst.close
 	}
@@ -502,7 +499,8 @@ func (g *game) hostCall(r *room, m protocol.Message) (body any, eb *protocol.Err
 		return nil, nil
 	}
 	switch m.Name {
-	case contract.Send, contract.Broadcast, contract.SetTimer, contract.CancelTimer, contract.CloseRoom:
+	case contract.Send, contract.Broadcast, contract.SetTimer, contract.CancelTimer, contract.CloseRoom,
+		contract.SetRoomVars:
 	default:
 		return nil, fail(protocol.CodeNotFound, "no host call "+strconv.Quote(m.Name))
 	}
@@ -553,6 +551,10 @@ func (g *game) hostCall(r *room, m protocol.Message) (body any, eb *protocol.Err
 			reason = contract.ReasonClosed
 		}
 		r.requestClose(reason)
+	case contract.SetRoomVars:
+		if err := r.setVars(a.Any("vars"), ""); err != nil {
+			return nil, fail(protocol.CodeBadRequest, err.Error())
+		}
 	}
 	return nil, nil
 }

@@ -93,6 +93,13 @@ type Config struct {
 	// that ends while its join waits does not stay in the room. It must
 	// report a session as ended before SessionEnded is called for it.
 	SessionLive func(session string) bool
+	// Sessions, when set, lists the live client sessions, which an admin
+	// broadcast reaches.
+	Sessions func() []string
+	// AdminToken, when set, is the token a client logs in as an admin
+	// with, at least MinAdminTokenLen bytes long. Empty means no client
+	// can.
+	AdminToken string
 
 	// CallTimeout bounds the wait for a game's answer to an event. A WASM
 	// instance still handling an event then is stopped, and its room is
@@ -120,6 +127,9 @@ func (c Config) withDefaults() (Config, error) {
 	if c.Bus == nil || c.Registry == nil {
 		return c, errors.New("runtime: Config.Bus and Config.Registry are required")
 	}
+	if c.AdminToken != "" && len(c.AdminToken) < MinAdminTokenLen {
+		return c, fmt.Errorf("runtime: Config.AdminToken is shorter than %d bytes", MinAdminTokenLen)
+	}
 	if c.Logger == nil {
 		c.Logger = slog.Default()
 	}
@@ -145,12 +155,18 @@ func setDefault[T comparable](v *T, def T) {
 // carries events and host calls between the games, their rooms and their
 // players. A game process that crashes or drops its connection closes only
 // its own rooms, and the runtime starts or reaches it again; a WASM
-// instance that fails closes only its room.
+// instance that fails closes only its room. It also answers the lobby
+// requests clients send to the server itself.
 type Runtime struct {
-	cfg    Config
-	router *router.Router
-	games  []*game
-	wasm   *wasmEngine // runs the WASM games; nil when there are none
+	cfg        Config
+	router     *router.Router
+	games      []*game
+	wasm       *wasmEngine // runs the WASM games; nil when there are none
+	server     bus.Subscription
+	serverDone chan struct{} // closed once serveServer has returned
+
+	mu    sync.Mutex
+	users map[string]*user // what the lobby keeps about each session
 }
 
 // New returns a runtime for the games in specs. Each game answers on its
@@ -161,7 +177,11 @@ func New(cfg Config, specs []Spec) (*Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
-	rt := &Runtime{cfg: cfg, router: router.New(cfg.Bus)}
+	rt := &Runtime{cfg: cfg, router: router.New(cfg.Bus), users: make(map[string]*user), serverDone: make(chan struct{})}
+	if rt.server, err = cfg.Bus.Subscribe(bus.Server, cfg.RoomBuffer); err != nil {
+		return nil, err
+	}
+	go rt.serveServer()
 	ids := make(map[uint64]bool)
 	names := make(map[string]bool)
 	for _, s := range specs {
@@ -201,7 +221,14 @@ func (rt *Runtime) closeGames() {
 		g.sub.Close()
 		<-g.busDone
 	}
+	rt.stopServer()
 	rt.closeWASM()
+}
+
+// stopServer stops answering at the server's address.
+func (rt *Runtime) stopServer() {
+	rt.server.Close()
+	<-rt.serverDone
 }
 
 func (rt *Runtime) closeWASM() {
@@ -210,15 +237,17 @@ func (rt *Runtime) closeWASM() {
 	}
 }
 
-// Run keeps every game running until ctx ends. It then closes their rooms,
-// telling each game, stops the processes it started, frees the WASM games
-// and returns. A Runtime runs once.
+// Run keeps every game running and answers lobby requests until ctx ends.
+// It then closes the games' rooms, telling each game, stops the processes
+// it started, frees the WASM games and returns. A Runtime runs once.
 func (rt *Runtime) Run(ctx context.Context) {
 	var wg sync.WaitGroup
 	for _, g := range rt.games {
 		wg.Go(func() { g.run(ctx) })
 	}
+	<-ctx.Done() // the lobby serves until then, with or without games
 	wg.Wait()
+	rt.stopServer()
 	rt.closeWASM()
 }
 
@@ -226,6 +255,7 @@ func (rt *Runtime) Run(ctx context.Context) {
 // room it was in. A session that is only dropped, and may still resume,
 // has not ended.
 func (rt *Runtime) SessionEnded(session string) {
+	rt.forgetUser(session)
 	for _, g := range rt.games {
 		g.sessionEnded(session)
 	}

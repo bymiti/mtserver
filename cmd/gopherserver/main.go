@@ -108,7 +108,8 @@ func run(ctx context.Context, getenv func(string) string, logger *slog.Logger, r
 		// which only serve stops.
 		rt, err = runtime.New(runtime.Config{
 			Bus: b, Registry: reg, Logger: logger, StoreSocket: cfg.storeSocket,
-			Store: storeAPI, SessionLive: gw.SessionLive,
+			Store: storeAPI, SessionLive: gw.SessionLive, Sessions: gw.Sessions,
+			AdminToken: cfg.adminToken,
 		}, cfg.games)
 	}
 	if err != nil {

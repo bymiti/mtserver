@@ -19,6 +19,7 @@ const (
 	envWSOrigins   = "GOPHERSERVER_WS_ORIGINS"
 	envStoreSocket = "GOPHERSERVER_STORE_SOCKET"
 	envGames       = "GOPHERSERVER_GAMES"
+	envAdminToken  = "GOPHERSERVER_ADMIN_TOKEN"
 )
 
 // Default listen addresses for client connections.
@@ -41,6 +42,9 @@ type config struct {
 	// games lists the games the core runs: game processes it starts or
 	// attaches to, and WASM modules.
 	games []runtime.Spec
+	// adminToken is the token clients log in as an admin with; empty
+	// means none can.
+	adminToken string
 }
 
 // loadConfig reads the server configuration through getenv and reports every
@@ -52,6 +56,7 @@ func loadConfig(getenv func(string) string) (config, error) {
 		tcpAddr:     getenv(envTCPAddr),
 		wsAddr:      getenv(envWSAddr),
 		storeSocket: getenv(envStoreSocket),
+		adminToken:  getenv(envAdminToken),
 	}
 	if cfg.tcpAddr == "" {
 		cfg.tcpAddr = defaultTCPAddr
@@ -77,6 +82,9 @@ func loadConfig(getenv func(string) string) (config, error) {
 	}
 	if cfg.redisURL == "" {
 		errs = append(errs, fmt.Errorf("%s is required", envRedisURL))
+	}
+	if cfg.adminToken != "" && len(cfg.adminToken) < runtime.MinAdminTokenLen {
+		errs = append(errs, fmt.Errorf("%s must be at least %d bytes long", envAdminToken, runtime.MinAdminTokenLen))
 	}
 	return cfg, errors.Join(errs...)
 }

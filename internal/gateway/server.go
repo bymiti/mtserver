@@ -6,8 +6,10 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -250,6 +252,14 @@ func (s *Server) lookupSession(id string) *session {
 // end.
 func (s *Server) SessionLive(id string) bool {
 	return s.lookupSession(id) != nil
+}
+
+// Sessions returns the IDs of the sessions live on this server, attached
+// to a connection or waiting for their client to resume.
+func (s *Server) Sessions() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Collect(maps.Keys(s.sessions))
 }
 
 func (s *Server) removeSession(ss *session) {

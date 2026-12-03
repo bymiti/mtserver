@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -50,25 +51,43 @@ type room struct {
 	// release, when set, frees the room's link once the room has closed.
 	release func()
 
-	mu        sync.Mutex
-	members   map[string]struct{}
+	mu      sync.Mutex
+	members map[string]struct{}
+	// order lists the members by when they joined. The first is the
+	// room's owner, so ownership passes on when the owner leaves.
+	order     []string
+	settings  roomSettings
 	timers    map[uint64]*time.Timer
 	lastTimer uint64
 	closed    bool
 }
 
-func newRoom(g *game, lnk link, info gameInfo, id uint64, sub bus.Subscription) *room {
+func newRoom(g *game, lnk link, info gameInfo, id uint64, sub bus.Subscription, settings roomSettings) *room {
 	return &room{
-		g:       g,
-		id:      id,
-		link:    lnk,
-		tick:    info.tick,
-		sub:     sub,
-		events:  newQueue[any](),
-		done:    make(chan struct{}),
-		members: make(map[string]struct{}),
-		timers:  make(map[uint64]*time.Timer),
+		g:        g,
+		id:       id,
+		link:     lnk,
+		tick:     info.tick,
+		sub:      sub,
+		events:   newQueue[any](),
+		done:     make(chan struct{}),
+		members:  make(map[string]struct{}),
+		settings: settings,
+		timers:   make(map[uint64]*time.Timer),
 	}
+}
+
+// offer queues ev for the loop and reports whether the room was still
+// open to take it. An event offered before the room closes is either
+// handled or answered by finish.
+func (r *room) offer(ev any) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return false
+	}
+	r.events.push(ev)
+	return true
 }
 
 func (r *room) target() protocol.Target { return roomTarget(r.id) }
@@ -98,6 +117,12 @@ func (r *room) run() {
 			closing = r.client(e, batch)
 		case <-r.events.signal:
 			for _, ev := range r.events.take() {
+				// A quick join behind a close tries another room.
+				if qj, ok := ev.(quickJoin); ok && closing != nil {
+					qj.tried = append(qj.tried, r.id)
+					r.g.quickJoin(qj)
+					continue
+				}
 				// A lost game wins over any other reason: the game can no
 				// longer be told.
 				if c := r.event(ev); c != nil && (closing == nil || c.lost) {
@@ -126,35 +151,8 @@ func (r *room) client(e bus.Envelope, batch *tickBatch) *closeRoom {
 		return nil
 	}
 	member := r.isMember(session)
-	switch m.Name {
-	case contract.ClientJoinRoom:
-		if m.Kind != protocol.KindRequest {
-			return nil
-		}
-		if member {
-			r.g.rt.replyError(e, protocol.ErrorBody{Code: protocol.CodeForbidden, Text: "already in the room"})
-			return nil
-		}
-		joined, eb := r.join(session)
-		if eb != nil {
-			r.g.rt.replyError(e, *eb)
-			return nil
-		}
-		r.g.rt.reply(e, joined)
-		return nil
-	case contract.ClientLeaveRoom:
-		if !member {
-			r.g.rt.answerError(e, protocol.ErrorBody{Code: protocol.CodeForbidden, Text: "not in the room"})
-			return nil
-		}
-		empty := r.leave(session)
-		if m.Kind == protocol.KindRequest {
-			r.g.rt.reply(e, nil)
-		}
-		if empty {
-			return &closeRoom{reason: contract.ReasonEmpty}
-		}
-		return nil
+	if strings.HasPrefix(m.Name, contract.RoomPrefix) {
+		return r.core(e, session, member)
 	}
 	if !member {
 		r.g.rt.answerError(e, protocol.ErrorBody{Code: protocol.CodeForbidden, Text: "not in the room"})
@@ -195,6 +193,11 @@ func (r *room) event(ev any) *closeRoom {
 		if r.isMember(ev.session) && r.leave(ev.session) {
 			return &closeRoom{reason: contract.ReasonEmpty}
 		}
+	case quickJoin:
+		r.quickJoin(ev)
+	case userVarsChanged:
+		r.broadcast(contract.ClientUserVarsChanged,
+			map[string]any{"player": ev.player, "vars": ev.change}, []string{ev.player})
 	case timerFired:
 		r.mu.Lock()
 		_, live := r.timers[ev.id]
@@ -219,17 +222,18 @@ func (r *room) event(ev any) *closeRoom {
 func (r *room) join(session string) (any, *protocol.ErrorBody) {
 	r.mu.Lock()
 	r.members[session] = struct{}{}
+	r.order = append(r.order, session)
 	r.mu.Unlock()
 	if live := r.g.rt.cfg.SessionLive; live != nil && !live(session) {
 		r.mu.Lock()
-		delete(r.members, session)
+		r.removeLocked(session)
 		r.mu.Unlock()
 		return nil, &protocol.ErrorBody{Code: protocol.CodeNotFound, Text: "the session has ended"}
 	}
 	joined, err := r.call(contract.PlayerJoined, map[string]any{"player": session})
 	r.mu.Lock()
 	if err != nil {
-		delete(r.members, session)
+		r.removeLocked(session)
 	}
 	n := len(r.members)
 	r.mu.Unlock()
@@ -245,12 +249,20 @@ func (r *room) join(session string) (any, *protocol.ErrorBody) {
 // room is now empty.
 func (r *room) leave(session string) (empty bool) {
 	r.mu.Lock()
-	delete(r.members, session)
+	r.removeLocked(session)
 	n := len(r.members)
 	r.mu.Unlock()
 	r.g.rt.cfg.Registry.SetPlayers(r.id, n)
 	_ = r.notify(contract.PlayerLeft, map[string]any{"player": session})
 	return n == 0
+}
+
+// removeLocked takes session's player out of the members.
+func (r *room) removeLocked(session string) {
+	delete(r.members, session)
+	if i := slices.Index(r.order, session); i >= 0 {
+		r.order = slices.Delete(r.order, i, i+1)
+	}
 }
 
 func (r *room) isMember(session string) bool {
@@ -360,8 +372,13 @@ func (r *room) finish(c closeRoom) {
 		}
 	}
 	for _, ev := range r.events.take() {
-		if cj, ok := ev.(creatorJoin); ok {
-			r.g.rt.replyError(cj.e, closed)
+		switch ev := ev.(type) {
+		case creatorJoin:
+			r.g.rt.replyError(ev.e, closed)
+		case quickJoin:
+			// Another room may still take the player.
+			ev.tried = append(ev.tried, r.id)
+			r.g.quickJoin(ev)
 		}
 	}
 	for _, p := range players {

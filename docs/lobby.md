@@ -1,0 +1,141 @@
+# Lobby
+
+The lobby is what the core does for clients on its own, without asking a
+game: room settings, room and user variables, messaging and matchmaking.
+It uses the messages of the client protocol ([protocol.md](protocol.md));
+[game-contract.md](game-contract.md) covers creating, joining and leaving
+rooms, which the lobby adds settings to.
+
+Requests go to one of three targets:
+
+- **a game**, to list its rooms or find one to join;
+- **a room**, for what happens inside it;
+- **none**, the server itself, for what belongs to the client's session.
+
+Every request or message to a room whose name starts with `room.` is the
+core's and never reaches the game; an unknown one gets `not_found`. Players
+are named by their session ID.
+
+## Rooms
+
+### Settings
+
+A `room.create` body that is a map may carry the room's settings under the
+key `room`. The game gets the rest of the map as the room's options, so it
+never sees the settings, the password included.
+
+| Key | Type | Meaning |
+|---|---|---|
+| `capacity` | uint ≥ 1 | Most players at once. Missing means no limit |
+| `password` | string, at most 255 bytes | Needed to join. Missing or empty means none |
+| `vars` | map | The room's first variables ([Variables](#variables)) |
+
+A bad setting gets `bad_request`.
+
+- **Join.** `room.join` takes `{password}` for a room with one. A wrong
+  password gets `forbidden` with `details` `{"reason": "password"}`, a full
+  room `forbidden` with `{"reason": "full"}`, both before the game hears of
+  the player. The creator needs no password.
+- **Owner.** The player in the room longest is its owner: the creator
+  first, then, when the owner leaves, the player who joined next.
+- **Empty rooms close** when their last player leaves, with reason `empty`.
+
+### Room requests
+
+Only players in the room may send these; others get `forbidden`.
+
+| Name | Body | Reply | |
+|---|---|---|---|
+| `room.info` | null | the room's [summary](#room-list), `game` (uint) and `members`: array of `{player, vars}` in the order they joined, with each player's user variables | |
+| `room.message` | any | null | Every player in the room, the sender included, gets the message `room.message` from the room with `{player, body}` |
+| `room.vars.set` | `vars` | null | Owner only. See [Variables](#variables) |
+| `room.settings` | optional `capacity` (uint), optional `password` | null | Owner only. Capacity 0 removes the limit and an empty password removes the password. A capacity below the players in the room lets no one in until enough have left |
+
+`room.message`, `room.vars.set` and `room.settings` may also be sent as
+one-way messages; a failure then comes back as an unsolicited error.
+
+### Room list
+
+`room.list`, sent to a game, lists its rooms in ascending ID order.
+
+| Key | Type | Meaning |
+|---|---|---|
+| `filters` | map, optional | Only rooms whose variables match ([Filters](#filters)) |
+| `after` | uint, optional | Only rooms with a higher ID, to read the next page |
+| `limit` | uint, 1 to 100, optional | Most rooms to return; 50 when missing |
+
+The reply is `{rooms}`, each room a summary:
+
+| Key | Type | Meaning |
+|---|---|---|
+| `room` | uint | The room's ID |
+| `players` | uint | Players in it |
+| `capacity` | uint | Most players; 0 means no limit |
+| `locked` | bool | Whether it has a password |
+| `owner` | string | Its owner |
+| `vars` | map | Its variables |
+
+## Variables
+
+Rooms and client sessions carry variables: a map from names to any value of
+the encoding. A change is a map too: each value replaces a variable, and
+null deletes one.
+
+| Limit | |
+|---|---|
+| Variables in one set | 32 |
+| Name | 1 to 64 bytes |
+| Encoded size of a set, and of a change | 2048 bytes |
+
+A change past a limit, or that is not a map, gets `bad_request` and changes
+nothing.
+
+- **Room variables** are set by the owner with `room.vars.set`, by the game
+  with the host call of the same name, or at creation. Every player in the
+  room gets the message `room.vars.changed` from the room with `{vars}`, the
+  change, and `player`, the owner who made it, missing when the game did.
+- **User variables** belong to a client session. It sets them with
+  `user.vars.set` to the server, with `{vars}`. The other players of each room
+  the session is in get the message `user.vars.changed` from that room with
+  `{player, vars}`. They end with the session.
+
+## Matchmaking
+
+`room.quick_join`, sent to a game, joins the client to one of its open
+rooms: one with no password and a free place that the client is not in yet,
+whose variables match `filters`. Of those, it picks the room with the most
+players, the lowest ID first among equals, so rooms fill before new ones
+start.
+
+| Key | Type | Meaning |
+|---|---|---|
+| `filters` | map, optional | Variables the room must hold ([Filters](#filters)) |
+| `create` | a `room.create` body, optional | When no room fits, create one from it, with the filters' values among its variables so it matches them |
+
+The reply is `{room, joined}`, as for `room.create`. A room that fills or
+closes before the client gets in, or whose game refuses the player with
+`forbidden`, is passed over for the next one. With no room left and no
+`create`, the client gets `not_found`.
+
+### Filters
+
+A filter map names variables and the values they must hold, of the same
+type: uint 3 does not match int 3. A null value means the variable must not
+be set.
+
+## Messages
+
+| Name | Target | Body | Reply |
+|---|---|---|---|
+| `user.message` | the server | `to` (a player), `body` | null; `not_found` when `to` has no live session |
+| `admin.login` | the server | `token` | null; `forbidden` for a wrong token |
+| `admin.broadcast` | the server | `body` | `sent` (uint): how many sessions it reached; `forbidden` unless the session is an admin |
+
+- **Private messages.** `to` gets the message `user.message` from the
+  server with `{player, body}`, `player` being the sender. It may be sent as
+  a one-way message too.
+- **Admin broadcasts.** A session becomes an admin by logging in with the
+  token in `GOPHERSERVER_ADMIN_TOKEN`, at least 16 bytes long, and stays one
+  until it ends. With no token set, no session can. Every live session then
+  gets the message `admin.message` from the server, with the broadcast's
+  `body` as its body.

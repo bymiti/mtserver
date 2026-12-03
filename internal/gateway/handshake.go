@@ -117,6 +117,11 @@ func (c *conn) resume(m protocol.Message) (*session, uint64, *fatal) {
 	// From here on the token r.Token keeps working until the client uses
 	// this connection, so a failure below leaves the session resumable.
 	old, lastRecv, err := sess.attach(c, r.LastReceived, int(r.MaxFrame))
+	if errors.Is(err, errSessionEnded) && c.srv.isClosing() {
+		// Shutdown saved the session meanwhile. The client hears nothing
+		// and resumes it on the next server.
+		return nil, 0, dropped
+	}
 	if err != nil {
 		f := fail(protocol.CodeResumeRejected, err.Error())
 		var tl *heldTooLargeError

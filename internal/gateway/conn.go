@@ -295,6 +295,12 @@ func (c *conn) handle(sess *session, m protocol.Message) (done bool, f *fatal) {
 		if errors.Is(err, errReplaced) {
 			return true, nil
 		}
+		if errors.Is(err, errSessionEnded) {
+			// Shutdown saved the session before this message, so it is
+			// neither counted nor routed; the client resends it after
+			// resuming. The connection stays open for the bye.
+			return false, nil
+		}
 		if err != nil {
 			return false, fail(protocol.CodeProtocolViolation, err.Error())
 		}

@@ -47,9 +47,10 @@ type sent struct {
 // detached it keeps numbering and buffering messages, and the client can
 // resume it until the resume window closes.
 type session struct {
-	srv *Server
-	id  string
-	sub bus.Subscription
+	srv      *Server
+	id       string
+	sub      bus.Subscription
+	pumpDone chan struct{} // closed when pump returns
 
 	mu        sync.Mutex
 	writeMax  int       // largest frame payload the client accepts
@@ -67,6 +68,7 @@ type session struct {
 // message that cannot be sent becomes an error for the client, so a client
 // waiting on a reply hears about it.
 func (s *session) pump() {
+	defer close(s.pumpDone)
 	for e := range s.sub.C() {
 		err := s.send(e.Message)
 		if err == nil || errors.Is(err, errSessionEnded) {
@@ -131,12 +133,16 @@ func (s *session) sendError(replyTo uint64, target protocol.Target, e protocol.E
 // received records session message id from the client on c. IDs must
 // arrive in order, one higher each time. It fails with errReplaced when c
 // is no longer the session's connection, so a replaced connection cannot
-// move the count a resume already reported.
+// move the count a resume already reported, and with errSessionEnded once
+// shutdown has saved the session, so the count stays the saved one.
 func (s *session) received(c *conn, id uint64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.conn != c {
 		return errReplaced
+	}
+	if s.ended {
+		return errSessionEnded
 	}
 	if id != s.lastRecv+1 {
 		return fmt.Errorf("message ID %d, want %d", id, s.lastRecv+1)
@@ -333,25 +339,44 @@ func (s *session) endFrom(from *conn, reason string) {
 
 // stop ends the session's in-memory state at shutdown and saves it next to
 // its token, so a client can resume it on the next server until the token
-// expires.
-func (s *session) stop() {
+// expires. Messages the bus already holds for the session are taken in
+// first, so none is lost. The attached connection, if any, stays attached
+// so its writer can still send what the session holds before the bye; stop
+// returns it. Once stop returns, the session's state is in Redis.
+func (s *session) stop() *conn {
 	s.mu.Lock()
 	if s.ended {
 		s.mu.Unlock()
-		return
+		return nil
 	}
-	s.ended = true
-	s.conn = nil
 	if s.expiry != nil {
 		s.expiry.Stop()
 	}
+	s.mu.Unlock()
+	s.sub.Close()
+	<-s.pumpDone
+
+	s.mu.Lock()
+	if s.ended { // the replay buffer overflowed while taking messages in
+		s.mu.Unlock()
+		return nil
+	}
+	s.ended = true
+	c := s.conn
 	st := sessionState{lastSent: s.lastSent, lastRecv: s.lastRecv, held: make([][]byte, len(s.unacked))}
 	for i, m := range s.unacked {
 		st.held[i] = m.payload
 	}
 	s.mu.Unlock()
-	s.release(false)
+	// Save before leaving memory, so a resume racing this finds the
+	// session in one place or the other.
 	s.srv.saveState(s.id, st)
+	if c != nil {
+		// The client is about to be dropped; its resume window starts now.
+		s.srv.touchToken(s.id, s.srv.cfg.ResumeWindow)
+	}
+	s.release(false)
+	return c
 }
 
 // restoreState loads state saved by a stopped session into s, which is new

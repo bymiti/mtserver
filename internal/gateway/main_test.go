@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"crypto/rand"
 	"io"
 	"log/slog"
 	"net"
@@ -28,6 +29,11 @@ func TestMain(m *testing.M) {
 const testRoom = 1
 
 var roomTarget = protocol.Target{Type: protocol.TargetRoom, ID: testRoom}
+
+// runID sets this run's Redis keys apart, so concurrent runs against the
+// same Redis cannot delete each other's sessions. Every server in one test
+// shares the test's keys, as servers taking over from each other would.
+var runID = rand.Text()
 
 // env is a running gateway with an echo room, backed by the test Redis.
 type env struct {
@@ -63,7 +69,7 @@ func redisOrSkip(t *testing.T) *redis.Client {
 func newEnv(t *testing.T, edit func(*Config)) *env {
 	t.Helper()
 	rdb := redisOrSkip(t)
-	prefix := "gopherserver:test:" + t.Name() + ":"
+	prefix := "gopherserver:test:" + runID + ":" + t.Name() + ":"
 	t.Cleanup(func() { deleteKeys(rdb, prefix) })
 
 	e := &env{bus: bus.NewLocal(), store: NewSessionStore(rdb, prefix)}

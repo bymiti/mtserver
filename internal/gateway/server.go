@@ -53,9 +53,9 @@ func New(cfg Config) (*Server, error) {
 
 // Serve accepts clients on the TCP listener and the WebSocket listener,
 // either of which may be nil, until ctx ends or a listener fails. It then
-// shuts down gracefully: it stops accepting, sends every client a bye that
-// asks it to resume later, waits up to Config.ShutdownTimeout for those to
-// go out and drops whatever is left. Serve closes both listeners. It returns
+// shuts down gracefully: it stops accepting, saves each session's state to
+// Redis, sends every client a bye that asks it to resume later, waits up to
+// Config.ShutdownTimeout for those to go out and drops whatever is left. Serve closes both listeners. It returns
 // nil after a shutdown caused by ctx, or the listener's error.
 func (s *Server) Serve(ctx context.Context, tcp, ws net.Listener) error {
 	if tcp == nil && ws == nil {
@@ -131,13 +131,19 @@ func (s *Server) serveWebSocket(w http.ResponseWriter, r *http.Request) {
 	s.serveConn(transport.NewWebSocket(wc, r.RemoteAddr))
 }
 
-// shutdown runs the graceful stop described on Serve.
+// shutdown runs the graceful stop described on Serve. Each session's state
+// is saved to Redis before its client gets the bye, so a client that
+// resumes on the next server at once finds it there.
 func (s *Server) shutdown(tcp net.Listener, httpSrv *http.Server) {
 	s.mu.Lock()
 	s.closing = true
 	conns := make([]*conn, 0, len(s.conns))
 	for c := range s.conns {
 		conns = append(conns, c)
+	}
+	sessions := make([]*session, 0, len(s.sessions))
+	for _, ss := range s.sessions {
+		sessions = append(sessions, ss)
 	}
 	s.mu.Unlock()
 
@@ -150,6 +156,17 @@ func (s *Server) shutdown(tcp net.Listener, httpSrv *http.Server) {
 
 	bye, _ := protocol.Bye{Reason: "shutdown", Resume: true}.Message()
 	byePayload, _ := bye.Marshal()
+	var stops sync.WaitGroup
+	for _, ss := range sessions {
+		stops.Go(func() {
+			if c := ss.stop(); c != nil {
+				c.closeWith(byePayload)
+			}
+		})
+	}
+	stops.Wait()
+	// Every connection with a session has its bye by now; this drops the
+	// ones still in their handshake.
 	for _, c := range conns {
 		c.closeWith(byePayload)
 	}
@@ -166,18 +183,6 @@ func (s *Server) shutdown(tcp net.Listener, httpSrv *http.Server) {
 			c.kill()
 		}
 		<-done
-	}
-
-	// Each session's state moves to Redis next to its token, so its client
-	// can resume it on the next server until the token expires.
-	s.mu.Lock()
-	sessions := make([]*session, 0, len(s.sessions))
-	for _, ss := range s.sessions {
-		sessions = append(sessions, ss)
-	}
-	s.mu.Unlock()
-	for _, ss := range sessions {
-		ss.stop()
 	}
 	s.wg.Wait()
 }
@@ -284,7 +289,7 @@ func (s *Server) startSession(id string, writeMax int, st *sessionState) (*sessi
 	if err != nil {
 		return nil, err
 	}
-	ss := &session{srv: s, id: id, sub: sub, writeMax: writeMax}
+	ss := &session{srv: s, id: id, sub: sub, writeMax: writeMax, pumpDone: make(chan struct{})}
 	if st != nil {
 		ss.restoreState(*st)
 	}
@@ -293,7 +298,7 @@ func (s *Server) startSession(id string, writeMax int, st *sessionState) (*sessi
 	if s.closing {
 		s.mu.Unlock()
 		sub.Close()
-		return nil, errors.New("gateway: shutting down")
+		return nil, errShuttingDown
 	}
 	if st != nil {
 		ss.mu.Lock()
@@ -309,6 +314,10 @@ func (s *Server) startSession(id string, writeMax int, st *sessionState) (*sessi
 	}()
 	return ss, nil
 }
+
+// errShuttingDown reports a session that cannot start because the server
+// is shutting down.
+var errShuttingDown = errors.New("gateway: shutting down")
 
 // errResumeRejected is the one answer to a resume whose session is unknown,
 // expired or holds another token, so a client without the token learns
@@ -347,6 +356,12 @@ func (s *Server) claimSession(id string, presented, next []byte, writeMax int) (
 	}
 	sess, err := s.startSession(id, writeMax, &st)
 	if err != nil {
+		// The claim took the state out of Redis; put it back, so the
+		// session can still be resumed with the token just presented.
+		s.saveRawState(id, saved)
+		if errors.Is(err, errShuttingDown) {
+			return nil, dropped // the client resumes on the next server
+		}
 		s.cfg.Logger.Error("restoring a session", "session", id, "err", err)
 		return nil, fail(protocol.CodeInternal, "the session could not be resumed")
 	}
@@ -373,12 +388,18 @@ func (s *Server) rotate(id string, presented, next []byte, claim bool) ([]byte, 
 // saveState stores a stopped session's state for the next server.
 func (s *Server) saveState(id string, st sessionState) {
 	b, err := st.marshal()
-	if err == nil {
-		ctx, cancel := s.storeContext()
-		err = s.cfg.Sessions.SaveState(ctx, id, b)
-		cancel()
-	}
 	if err != nil {
+		s.cfg.Logger.Warn("saving session state; the session cannot be resumed", "session", id, "err", err)
+		return
+	}
+	s.saveRawState(id, b)
+}
+
+// saveRawState stores encoded session state for the next server.
+func (s *Server) saveRawState(id string, state []byte) {
+	ctx, cancel := s.storeContext()
+	defer cancel()
+	if err := s.cfg.Sessions.SaveState(ctx, id, state); err != nil {
 		s.cfg.Logger.Warn("saving session state; the session cannot be resumed", "session", id, "err", err)
 	}
 }

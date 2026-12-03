@@ -1,4 +1,4 @@
-// Package protocol implements gopherserver's own binary encoding and the
-// client protocol built on it: framing, typed values, message envelopes, the
-// handshake and session resume.
+// Package protocol implements the client protocol on top of the wire
+// encoding: message envelopes, the handshake with version negotiation,
+// session resume and protocol errors. docs/protocol.md is the specification.
 package protocol

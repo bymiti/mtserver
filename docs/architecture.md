@@ -1,6 +1,7 @@
 # Architecture
 
-> Status: design. Nothing here is implemented yet.
+> Status: design. Implemented so far: the core process skeleton and the
+> binary encoding and client protocol ([protocol.md](protocol.md)).
 
 gopherserver is a multiplayer game server written in Go. Games plug in and out
 at runtime, written in any language, and the server is updated without
@@ -71,8 +72,9 @@ share one contract:
   created or closing.
 - **Host calls out:** send, broadcast, store read and write, set timer, log,
   close room.
-- **Encoding:** messages use gopherserver's own binary encoding, so an SDK for
-  any language is a thin layer over it.
+- **Encoding:** messages use gopherserver's own binary encoding
+  ([protocol.md](protocol.md)), so an SDK for any language is a thin layer
+  over it.
 
 ### Runtimes
 

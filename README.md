@@ -3,8 +3,9 @@
 An open-source multiplayer game server written in Go.
 
 **Status:** early development. The core process starts and connects to
-Postgres and Redis; the protocol, gateway and game runtimes are not built yet.
-See [docs/architecture.md](docs/architecture.md) for the design.
+Postgres and Redis, and the binary protocol is implemented; the gateway and
+game runtimes are not built yet. See [docs/architecture.md](docs/architecture.md)
+for the design and [docs/protocol.md](docs/protocol.md) for the protocol.
 
 gopherserver is inspired by SmartFoxServer. It uses its own protocol and code;
 SmartFoxServer is a product of gotoAndPlay, and this project is not affiliated

@@ -1,0 +1,346 @@
+# Protocol
+
+gopherserver's own client protocol, version 1. It has three layers:
+
+1. **Frames** split a byte stream into messages.
+2. **Values** encode typed data: null, booleans, integers, floats, strings,
+   bytes, arrays and maps, nested.
+3. **Messages** wrap a value in an envelope that says what it is, who it is
+   for and what it answers.
+
+Frames and values are the shared binary encoding, also used by the game
+contract, and live in the public Go package `pkg/wire`. The envelope, the
+handshake, session resume and errors live in `internal/protocol`.
+
+All integers in fixed-size fields are big-endian. A **varint** is an unsigned
+LEB128 integer of at most 10 bytes holding a 64-bit value; it must use the
+fewest bytes possible, so `80 00` for zero is invalid.
+
+## Canonical encoding
+
+Every value and message has exactly one valid encoding. A decoder rejects
+anything else, and a valid input re-encodes to the same bytes. That means:
+
+- varints are minimal;
+- map keys are sorted in ascending byte order, with no duplicates;
+- strings, map keys and message names are valid UTF-8;
+- a frame, message or value has no trailing bytes;
+- undefined tags, kinds, target types and frame flag bits are errors.
+
+Compressed frames are the one exception: the same payload can compress to
+different bytes. The canonical rule applies to the payload after
+decompression.
+
+## Frames
+
+```
++----------------+---------+-------------------+
+| length: uint32 | flags:1 | payload: length B |
++----------------+---------+-------------------+
+```
+
+- `length` is the number of payload bytes that follow the 5-byte header.
+- `flags`:
+
+  | Bit | Name | Meaning |
+  |---|---|---|
+  | `0x01` | deflate | The payload is compressed with raw DEFLATE (RFC 1951). |
+  | other | reserved | Must be 0. A frame with any other bit set is invalid. |
+
+- The payload is one message.
+
+### Size limits
+
+| Limit | Bytes | Meaning |
+|---|---|---|
+| default | 1 MiB (1 048 576) | Used until the handshake settles a limit |
+| minimum | 4 KiB (4 096) | Every peer accepts frames at least this large |
+| maximum | 16 MiB (16 777 216) | No peer may announce a larger limit |
+
+Each side announces the largest frame it accepts in the handshake
+(`max_frame`), and the other side never sends a larger one. The limit counts
+payload bytes, both on the wire and, for a compressed frame, after
+decompression. A receiver checks `length` against its limit before it reads or
+allocates the payload, and stops inflating a compressed payload once it passes
+the limit.
+
+A sender compresses only when that makes the payload smaller. A compressed
+payload must be one complete DEFLATE stream with nothing after it.
+
+### Transports
+
+| Transport | Framing |
+|---|---|
+| TCP, Unix socket | Frames follow each other on the stream. |
+| WebSocket | Each binary WebSocket message holds exactly one frame, header included. Text messages are invalid. |
+| UDP | Each datagram holds exactly one frame, header included. |
+
+The header is kept on message-based transports so every transport uses the
+same flags and limits.
+
+### Example
+
+A frame holding the string value `"hi"` (`07 02 68 69`):
+
+```
+00 00 00 04   length 4
+00            no flags
+07 02 68 69   payload
+```
+
+## Values
+
+A value starts with a one-byte tag:
+
+| Tag | Type | Then |
+|---|---|---|
+| `00` | null | nothing |
+| `01` | false | nothing |
+| `02` | true | nothing |
+| `03` | int | varint of the zigzag-encoded signed 64-bit integer |
+| `04` | uint | varint of the unsigned 64-bit integer |
+| `05` | float32 | 4 bytes, IEEE 754 binary32 |
+| `06` | float64 | 8 bytes, IEEE 754 binary64 |
+| `07` | string | varint byte length, then that many bytes of UTF-8 |
+| `08` | bytes | varint byte length, then that many bytes |
+| `09` | array | varint count, then that many values |
+| `0a` | map | varint count, then that many entries: a key (varint byte length and UTF-8, no tag) followed by a value |
+
+- **Zigzag** maps a signed integer `n` to `(n << 1) ^ (n >> 63)`, so 0, -1, 1,
+  -2 become 0, 1, 2, 3.
+- **int and uint are different types.** `03 02` (int 1) and `04 01` (uint 1)
+  are both valid and decode to different types.
+- **Floats** keep their exact bits, NaN payloads and negative zero included.
+- **Map keys** are strings, sorted in ascending byte order, unique.
+- **Nesting:** arrays and maps nest at most 64 deep; the top-level container
+  is depth 1.
+- **Counts and lengths** never exceed the bytes left in the input. Every array
+  element and map entry takes at least one byte, so a decoder can reject a
+  forged count before allocating.
+
+### Examples
+
+| Value | Encoding |
+|---|---|
+| null | `00` |
+| true | `02` |
+| int 0 | `03 00` |
+| int -1 | `03 01` |
+| int 1 | `03 02` |
+| int 300 | `03 d8 04` |
+| uint 300 | `04 ac 02` |
+| float32 1.5 | `05 3f c0 00 00` |
+| float64 1.5 | `06 3f f8 00 00 00 00 00 00` |
+| `"hi"` | `07 02 68 69` |
+| bytes `ca fe` | `08 02 ca fe` |
+| `[true, null]` | `09 02 02 00` |
+| `{"a": int 1, "b": [true, null]}` | `0a 02 01 61 03 02 01 62 09 02 02 00` |
+
+## Messages
+
+A frame payload is one message:
+
+```
+kind:1 | id:varint | reply_to:varint | target_type:1 | [target_id:varint] | name_len:varint | name | body:value
+```
+
+| Field | Meaning |
+|---|---|
+| `kind` | What the message is; see the table below. |
+| `id` | Session sequence number; see [Message IDs](#message-ids). |
+| `reply_to` | The `id` of the request a reply or error answers, else 0. |
+| `target_type` | `0` none (the server itself), `1` room, `2` game. |
+| `target_id` | The room or game ID. Present only when `target_type` is not 0. |
+| `name` | What a request or message is about, such as `join` or `move`; at most 255 bytes of UTF-8. |
+| `body` | Exactly one value, filling the rest of the payload. Null when there is nothing to send. |
+
+For a message from a client, the target is the destination. For a message to
+a client, it is the room or game the message comes from. Rooms and games are
+always addressed by ID.
+
+### Kinds
+
+| Kind | Name | Sent by | Fields allowed |
+|---|---|---|---|
+| 1 | hello | client | body only |
+| 2 | welcome | server | body only |
+| 3 | resume | client | body only |
+| 4 | resumed | server | body only |
+| 5 | request | either | `id` ≥ 1, `name` not empty, target; `reply_to` 0 |
+| 6 | reply | either | `id` ≥ 1, `reply_to` ≥ 1, target; `name` empty |
+| 7 | message | either | `id` ≥ 1, `name` not empty, target; `reply_to` 0 |
+| 8 | error | either | `id`, `reply_to`, target; `name` empty |
+| 9 | ping | either | body only |
+| 10 | pong | either | body only |
+| 11 | bye | either | body only |
+
+Kinds 1 to 4 and 9 to 11 are **control** messages: `id`, `reply_to`, target
+and `name` are all zero or empty. Kinds 5 to 8 are **session** messages.
+
+- A **request** expects exactly one reply or error with `reply_to` set to its
+  `id`.
+- A **message** is one-way and gets no answer.
+- An **error** answers a request when `reply_to` is set. An error with `id` 0
+  belongs to the connection, not the session, and is not replayed on resume;
+  handshake failures are sent this way.
+
+### Message IDs
+
+Each side numbers the session messages it sends: the first is 1, and each
+next one is one higher. Numbering continues across resumes for the life of the
+session. Control messages always have `id` 0. The receiver tracks the highest
+`id` it has received; this is its **last received** value, used to
+acknowledge messages in heartbeats and on resume.
+
+### Example
+
+A request to room 42 named `join` with body `{"seat": uint 2}`:
+
+```
+05                 kind: request
+01                 id 1
+00                 reply_to 0
+01 2a              target: room 42
+04 6a 6f 69 6e     name "join"
+0a 01 04 73 65 61 74 04 02   body {"seat": uint 2}
+```
+
+A reply with `id` 7 to request 1, with no body: `06 07 01 00 00 00`.
+
+## Bodies
+
+Control messages and errors carry a map body with the keys below. Receivers
+ignore keys they do not know, so later versions can add keys. A missing
+required key, or a key with the wrong type, makes the message invalid.
+
+### Handshake
+
+The first message on a new connection is the client's **hello** or
+**resume**. The server answers with **welcome**, **resumed** or an error, and
+only then may session messages flow. Until then both sides use the default
+frame limit.
+
+**hello** (client)
+
+| Key | Type | Required | Meaning |
+|---|---|---|---|
+| `versions` | array of uint | yes | Protocol versions the client speaks, 1 to 16 entries, each ≥ 1 |
+| `max_frame` | uint | yes | Largest frame the client accepts, 4 KiB to 16 MiB |
+| `client` | string | no | Client name and version, at most 255 bytes |
+
+**welcome** (server)
+
+| Key | Type | Required | Meaning |
+|---|---|---|---|
+| `version` | uint | yes | The negotiated version, ≥ 1 |
+| `session` | string | yes | Session ID, 1 to 64 bytes |
+| `token` | bytes | yes | Resume token, 16 to 64 bytes |
+| `max_frame` | uint | yes | Largest frame the server accepts, 4 KiB to 16 MiB |
+| `heartbeat_ms` | uint | yes | Longest gap between client pings, in milliseconds, ≥ 1 |
+| `resume_window_ms` | uint | yes | How long the server keeps a dropped session, in milliseconds |
+
+Example hello offering version 1 with a 64 KiB frame limit:
+
+```
+01 00 00 00 00                          kind hello, no id, reply_to, target or name
+0a 02                                   map, 2 entries
+  09 6d 61 78 5f 66 72 61 6d 65         "max_frame"
+  04 80 80 04                           uint 65536
+  08 76 65 72 73 69 6f 6e 73            "versions"
+  09 01 04 01                           [uint 1]
+```
+
+### Version negotiation
+
+The server picks the highest version that is both in the client's `versions`
+and among its own. If there is none, it sends an error with code
+`unsupported_version`, `id` 0, and `details` set to
+`{"versions": [the server's versions]}`, then closes the connection.
+
+This document describes version 1.
+
+### Session resume
+
+A session outlives its connection. When a connection drops, the server keeps
+the session for `resume_window_ms`. A client that reconnects within that time
+sends **resume** instead of hello:
+
+**resume** (client)
+
+| Key | Type | Required | Meaning |
+|---|---|---|---|
+| `versions` | array of uint | yes | As in hello |
+| `max_frame` | uint | yes | As in hello |
+| `session` | string | yes | The session to resume |
+| `token` | bytes | yes | The latest token the server gave for this session |
+| `last_received` | uint | yes | The client's last received session message `id` |
+
+**resumed** (server) has every welcome key plus:
+
+| Key | Type | Required | Meaning |
+|---|---|---|---|
+| `last_received` | uint | yes | The server's last received session message `id` |
+
+Rules:
+
+- **Tokens are single use.** Every welcome and resumed carries a new token, and
+  the previous one stops working. A token is opaque to the client.
+- **Replay.** Each side keeps the session messages it sent until the peer
+  acknowledges them. After a resume, each side resends, in order, every
+  session message with an `id` greater than the peer's `last_received`, then
+  carries on numbering where it left off.
+- **Rejection.** If the session is unknown or expired, the token is wrong, or
+  the server no longer holds every message the client has not acknowledged, the
+  server sends an error with code `resume_rejected` and `id` 0 and closes the
+  connection. The client then starts a new session with hello.
+- The version is negotiated again on resume, as in hello.
+
+### Heartbeats
+
+**ping** and **pong** bodies carry one key:
+
+| Key | Type | Required | Meaning |
+|---|---|---|---|
+| `last_received` | uint | yes | The sender's last received session message `id` |
+
+The client sends a ping at least every `heartbeat_ms`; either side may ping at
+any time, and the receiver answers with a pong. Each heartbeat acknowledges
+session messages, so the peer can drop them from its replay buffer. A side
+that hears nothing from its peer for several heartbeat intervals treats the
+connection as dropped; the session stays resumable for `resume_window_ms`.
+
+### Bye
+
+**bye** ends the connection on purpose.
+
+| Key | Type | Required | Meaning |
+|---|---|---|---|
+| `reason` | string | no | Short machine-readable reason, such as `shutdown`, at most 255 bytes |
+| `resume` | bool | no | When true, the client should reconnect and resume, as during a server update. When false or missing, the session has ended and its token no longer works. |
+
+### Errors
+
+**error** body:
+
+| Key | Type | Required | Meaning |
+|---|---|---|---|
+| `code` | string | yes | Machine-readable code, at most 255 bytes |
+| `message` | string | no | Human-readable explanation, at most 1024 bytes |
+| `details` | any | no | Extra data, depending on the code |
+
+| Code | Ends the connection | Meaning |
+|---|---|---|
+| `bad_frame` | yes | A frame or message could not be decoded |
+| `frame_too_large` | yes | A frame was larger than the receiver's limit |
+| `protocol_violation` | yes | A valid message arrived when it is not allowed, such as a request before the handshake |
+| `unsupported_version` | yes | No common protocol version |
+| `resume_rejected` | yes | The session cannot be resumed; start a new one |
+| `not_found` | no | Unknown target or name |
+| `forbidden` | no | Not allowed for this session |
+| `rate_limited` | no | Too many messages; try again later |
+| `bad_request` | no | The request body is wrong |
+| `internal` | no | The server failed |
+
+Clients treat an unknown code as a non-fatal error unless the server closes
+the connection. A side that sends a fatal error closes the connection after
+sending it.

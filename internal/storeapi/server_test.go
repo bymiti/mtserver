@@ -18,6 +18,7 @@ import (
 	"github.com/goforgames/gopherserver/internal/protocol"
 	"github.com/goforgames/gopherserver/internal/store"
 	"github.com/goforgames/gopherserver/internal/transport"
+	"github.com/goforgames/gopherserver/internal/unixsock"
 )
 
 func TestMain(m *testing.M) {
@@ -71,7 +72,7 @@ func startServer(t *testing.T) (path, game string) {
 	})
 
 	path = socketPath(t)
-	ln, err := Listen(testContext(t), path)
+	ln, err := unixsock.Listen(testContext(t), path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,54 +208,5 @@ func TestNonRequestEndsTheConnection(t *testing.T) {
 	}
 	if _, err := conn.Read(ctx); err == nil {
 		t.Fatal("connection still open")
-	}
-}
-
-func TestListenRemovesStaleSocket(t *testing.T) {
-	path := socketPath(t)
-	ctx := testContext(t)
-
-	// A socket file nobody listens on, as a killed server leaves behind.
-	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ln.SetUnlinkOnClose(false)
-	_ = ln.Close()
-	if _, err := os.Lstat(path); err != nil {
-		t.Fatalf("stale socket missing: %v", err)
-	}
-
-	ln2, err := Listen(ctx, path)
-	if err != nil {
-		t.Fatalf("Listen over a stale socket: %v", err)
-	}
-	defer func() { _ = ln2.Close() }()
-	fi, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if perm := fi.Mode().Perm(); perm != 0o600 {
-		t.Errorf("socket mode = %v, want 0600", perm)
-	}
-
-	// A socket another server answers on is left alone.
-	go func() {
-		if c, err := ln2.Accept(); err == nil {
-			_ = c.Close()
-		}
-	}()
-	if _, err := Listen(ctx, path); err == nil {
-		t.Fatal("Listen took over a socket in use")
-	}
-}
-
-func TestListenRefusesNonSocket(t *testing.T) {
-	path := socketPath(t)
-	if err := os.WriteFile(path, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Listen(testContext(t), path); err == nil {
-		t.Fatal("Listen replaced a regular file")
 	}
 }

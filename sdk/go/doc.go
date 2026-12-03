@@ -1,7 +1,15 @@
 // Package sdk is the Go SDK for writing gopherserver games. It is a thin
-// layer over the game contract: it decodes events from the host and encodes
-// host calls such as send, broadcast, store access, timers and logging.
+// layer over the game contract (docs/game-contract.md): it turns the
+// server's events into calls on a Game and its RoomHandlers, and offers
+// the host calls (send, broadcast, store access, timers, logging and
+// closing a room) as methods of Room and Store.
 //
-// A game built with it runs as a game process, or as a WASM module when
-// compiled with GOOS=wasip1 GOARCH=wasm.
+// Run serves a game as a game process: the process listens on its own Unix
+// socket, the server connects to it, and one process hosts many rooms.
+//
+//	func main() {
+//		if err := sdk.Run(myGame{}); err != nil {
+//			log.Fatal(err)
+//		}
+//	}
 package sdk

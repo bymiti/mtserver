@@ -1,0 +1,97 @@
+package sdk
+
+import (
+	"fmt"
+	"time"
+)
+
+// Info describes a game to the server.
+type Info struct {
+	// Name is the game's name. It must match the name the server is
+	// configured with, and it names the game's store namespace.
+	Name string
+	// Version is the game's version, such as "1.4.0".
+	Version string
+	// StateVersion is the version of the game's room state. A game bumps it
+	// whenever the shape of its room state changes.
+	StateVersion uint64
+	// Tick is the time between ticks of each room. Zero means the game is
+	// turn-based and gets no ticks: it reacts to messages and timers only.
+	// With ticks, one-way player messages arrive batched in each tick.
+	Tick time.Duration
+}
+
+// Game is a game: it describes itself and starts a handler for each room
+// the server creates.
+type Game interface {
+	Info() Info
+	// NewRoom returns the handler for a new room. options is the body of
+	// the client's create request. An error refuses the room, and its
+	// creator gets it.
+	NewRoom(r *Room, options any) (RoomHandler, error)
+}
+
+// RoomHandler handles the events of one room. The SDK calls its methods
+// one at a time, in the order the events arrive; different rooms run
+// concurrently. A player is named by the ID of the client session it plays
+// from.
+type RoomHandler interface {
+	// Join lets a player in. Its result goes to the joining client; an
+	// error keeps the player out.
+	Join(player string) (any, error)
+	// Leave tells the room a player left or disconnected for good.
+	Leave(player string)
+	// Message handles a player's message. When the client sent a request,
+	// the result or error answers it; otherwise both are dropped.
+	Message(player, name string, body any) (any, error)
+	// Closing tells the room it is closing, with the reason. The room
+	// saves what it must before returning.
+	Closing(reason string)
+}
+
+// TickHandler is implemented by a RoomHandler of a game with ticks.
+type TickHandler interface {
+	// Tick runs one tick, numbered from 1, with the one-way player
+	// messages that arrived since the previous tick.
+	Tick(n uint64, messages []PlayerMessage)
+}
+
+// TimerHandler is implemented by a RoomHandler that sets timers.
+type TimerHandler interface {
+	// Timer tells the room the timer it set as id, under name, has fired.
+	Timer(id uint64, name string)
+}
+
+// PlayerMessage is one message from a player.
+type PlayerMessage struct {
+	Player string
+	Name   string
+	Body   any
+}
+
+// Error codes a game can answer a client with.
+const (
+	CodeBadRequest = "bad_request" // the request body is wrong
+	CodeForbidden  = "forbidden"   // not allowed for this player now
+	CodeNotFound   = "not_found"   // unknown name or thing
+	CodeInternal   = "internal"    // the game failed
+)
+
+// Error is an error with a code the client sees. A handler error of
+// another type reaches the client as an internal error.
+type Error struct {
+	Code    string
+	Message string
+}
+
+func (e *Error) Error() string {
+	if e.Message == "" {
+		return e.Code
+	}
+	return e.Code + ": " + e.Message
+}
+
+// Errorf returns an *Error with code and a formatted message.
+func Errorf(code, format string, args ...any) error {
+	return &Error{Code: code, Message: fmt.Sprintf(format, args...)}
+}

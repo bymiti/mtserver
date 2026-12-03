@@ -3,10 +3,11 @@
 > Status: design. Implemented so far: the binary encoding and client
 > protocol ([protocol.md](protocol.md)), and in the core process the gateway
 > over TCP and WebSocket with session resume, the in-process message bus, the
-> router, the store API on Postgres served over a Unix socket, and presence
-> and the room directory in Redis. UDP, the room registry and the game
-> runtimes are not built yet, so nothing feeds presence or the room
-> directory yet.
+> router, the room registry with the room directory in Redis, the store API
+> on Postgres served over a Unix socket, and the game-process runtime with
+> the game contract ([game-contract.md](game-contract.md)), the Go SDK and a
+> tic-tac-toe example. UDP, the WASM runtime and game and core updates are
+> not built yet, and nothing feeds presence yet.
 
 gopherserver is a multiplayer game server written in Go. Games plug in and out
 at runtime, written in any language, and the server is updated without
@@ -62,7 +63,9 @@ clients ──TCP / WebSocket / UDP── core process
   Rooms, games and players are always addressed by ID, never by in-memory
   reference.
 - **Room registry** knows which rooms exist, which game and game version runs
-  each one, and where it runs.
+  each one, where it runs and how many players it has, and lists them in the
+  room directory. Room IDs come from a counter in Redis, so they stay unique
+  across core restarts.
 - **Store API** is the only way a game saves data (see [Data](#data)).
 
 ## Internal message bus
@@ -84,21 +87,25 @@ share one contract:
   ([protocol.md](protocol.md)), so an SDK for any language is a thin layer
   over it.
 
+[game-contract.md](game-contract.md) specifies the contract, how clients
+create and join rooms, and how the core runs game processes. A game declares
+its name, version and state version, and whether it wants ticks.
+
 ### Runtimes
 
 | | Game process | WASM module |
 |---|---|---|
-| Runs as | Its own OS process, talking to the core over a Unix socket | A sandboxed instance inside the core, run by [wazero](https://wazero.io) (pure Go, no cgo) |
+| Runs as | Its own OS process, listening on its own Unix socket, which the core connects to | A sandboxed instance inside the core, run by [wazero](https://wazero.io) (pure Go, no cgo) |
 | Rooms | Many rooms per process | One instance per room |
 | Language | Any | Any language that compiles to WASM (TinyGo, Rust, AssemblyScript, ...) |
 | Best for | Heavy games, languages without WASM support, native libraries | Small games, fast start, strong sandboxing |
-| Crash effect | Only that game's rooms | Only that room |
+| Crash effect | Only that game's rooms; the core starts or reaches the game again | Only that room |
 
 ### Ticks
 
 The host drives time. A real-time game asks for a tick rate and gets one tick
-event per room per tick, with that tick's player messages batched into it, so a
-game process gets one call per tick, not one per message. A turn-based game
+event per room per tick, with that tick's one-way player messages batched into
+it, so a game process gets one call per tick, not one per message. A turn-based game
 asks for no ticks and reacts to messages and timers only.
 
 ## Data

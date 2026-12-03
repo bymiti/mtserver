@@ -5,12 +5,15 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"go.uber.org/goleak"
+
+	"github.com/goforgames/gopherserver/internal/runtime"
 )
 
 func TestMain(m *testing.M) {
@@ -82,7 +85,7 @@ func TestRunStopsOnCancel(t *testing.T) {
 			envRedisURL:    redisURL,
 			envTCPAddr:     "127.0.0.1:0",
 			envWSAddr:      "127.0.0.1:0",
-		}), logger)
+		}), logger, nil)
 	}()
 
 	// Give run time to connect before stopping it.
@@ -100,5 +103,46 @@ func TestRunStopsOnCancel(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("run did not return after cancel")
+	}
+}
+
+func TestLoadConfigGames(t *testing.T) {
+	cfg, err := loadConfig(envMap(map[string]string{
+		envPostgresURL: "postgres://pg",
+		envRedisURL:    "redis://rd",
+		envStoreSocket: "/run/gs/store.sock",
+		envGames:       "1:tictactoe:spawn:/opt/games/tictactoe, 2:chess:attach:/run/chess.sock,",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []runtime.Spec{
+		{ID: 1, Name: "tictactoe", Command: "/opt/games/tictactoe", Socket: "/run/gs/game-1.sock"},
+		{ID: 2, Name: "chess", Socket: "/run/chess.sock"},
+	}
+	if !reflect.DeepEqual(cfg.games, want) {
+		t.Fatalf("games = %+v, want %+v", cfg.games, want)
+	}
+}
+
+func TestLoadConfigRejectsBadGames(t *testing.T) {
+	for _, tc := range []struct{ games, storeSocket string }{
+		{"1:tictactoe:spawn:/bin/game", ""},
+		{"0:tictactoe:spawn:/bin/game", "/s.sock"},
+		{"x:tictactoe:spawn:/bin/game", "/s.sock"},
+		{"1::spawn:/bin/game", "/s.sock"},
+		{"1:tictactoe:run:/bin/game", "/s.sock"},
+		{"1:tictactoe:spawn:", "/s.sock"},
+		{"1:tictactoe", "/s.sock"},
+	} {
+		_, err := loadConfig(envMap(map[string]string{
+			envPostgresURL: "postgres://pg",
+			envRedisURL:    "redis://rd",
+			envStoreSocket: tc.storeSocket,
+			envGames:       tc.games,
+		}))
+		if err == nil || !strings.Contains(err.Error(), envGames) {
+			t.Errorf("games %q with store socket %q: got %v, want an error naming %s", tc.games, tc.storeSocket, err, envGames)
+		}
 	}
 }

@@ -1,0 +1,178 @@
+package runtime
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/goforgames/gopherserver/internal/bus"
+	"github.com/goforgames/gopherserver/internal/registry"
+	"github.com/goforgames/gopherserver/internal/router"
+)
+
+// Defaults for Config fields left at zero.
+const (
+	DefaultCallTimeout     = 10 * time.Second
+	DefaultWriteTimeout    = 5 * time.Second
+	DefaultStartTimeout    = 10 * time.Second
+	DefaultRestartDelay    = 200 * time.Millisecond
+	DefaultMaxRestartDelay = 30 * time.Second
+	DefaultStopTimeout     = 5 * time.Second
+	DefaultRoomBuffer      = 256
+)
+
+// stableAfter is how long a game connection must last for the restart
+// delay to start again from RestartDelay.
+const stableAfter = 10 * time.Second
+
+// deliverTimeout bounds one delivery to a client session.
+const deliverTimeout = 5 * time.Second
+
+// Spec says how to reach one game process.
+type Spec struct {
+	// ID is the game's ID, which clients address it by. Required, ≥ 1.
+	ID uint64
+	// Name is the name the game must declare. Required.
+	Name string
+	// Socket is the path of the game's Unix socket. Required.
+	Socket string
+	// Command, when set, is the program the runtime starts, with Args and
+	// Env added to the core's environment, to listen on Socket. When empty,
+	// the runtime attaches to a game process that is already listening.
+	Command string
+	Args    []string
+	Env     []string
+}
+
+// spawned reports whether the runtime starts the game's process itself.
+func (s Spec) spawned() bool { return s.Command != "" }
+
+// Config configures a Runtime.
+type Config struct {
+	// Bus carries messages between sessions, games and rooms. Required.
+	Bus bus.Bus
+	// Registry keeps track of rooms. Required.
+	Registry *registry.Registry
+	// Logger receives game events; nil means slog.Default.
+	Logger *slog.Logger
+	// StoreSocket is the store API socket path handed to spawned games.
+	StoreSocket string
+
+	// CallTimeout bounds the wait for a game's answer to an event.
+	CallTimeout time.Duration
+	// WriteTimeout bounds each write to a game socket.
+	WriteTimeout time.Duration
+	// StartTimeout bounds how long a started process has to answer on its
+	// socket.
+	StartTimeout time.Duration
+	// RestartDelay is the first wait before a lost game is started or
+	// reached again. It doubles after each quick failure, up to
+	// MaxRestartDelay.
+	RestartDelay    time.Duration
+	MaxRestartDelay time.Duration
+	// StopTimeout is how long a stopping process has after SIGTERM before
+	// it is killed.
+	StopTimeout time.Duration
+	// RoomBuffer is how many client messages wait for a room before
+	// senders block.
+	RoomBuffer int
+}
+
+func (c Config) withDefaults() (Config, error) {
+	if c.Bus == nil || c.Registry == nil {
+		return c, errors.New("runtime: Config.Bus and Config.Registry are required")
+	}
+	if c.Logger == nil {
+		c.Logger = slog.Default()
+	}
+	setDefault(&c.CallTimeout, DefaultCallTimeout)
+	setDefault(&c.WriteTimeout, DefaultWriteTimeout)
+	setDefault(&c.StartTimeout, DefaultStartTimeout)
+	setDefault(&c.RestartDelay, DefaultRestartDelay)
+	setDefault(&c.MaxRestartDelay, DefaultMaxRestartDelay)
+	setDefault(&c.StopTimeout, DefaultStopTimeout)
+	setDefault(&c.RoomBuffer, DefaultRoomBuffer)
+	return c, nil
+}
+
+func setDefault[T comparable](v *T, def T) {
+	var zero T
+	if *v == zero {
+		*v = def
+	}
+}
+
+// Runtime hosts game processes: it starts or attaches to each one, keeps
+// it running, creates its rooms and carries events and host calls between
+// the game, its rooms and their players. A game that crashes or drops its
+// connection closes only its own rooms; the runtime starts or reaches it
+// again.
+type Runtime struct {
+	cfg    Config
+	router *router.Router
+	games  []*game
+}
+
+// New returns a runtime for the games in specs. Each game answers on its
+// bus address from now on, telling clients it is not running until Run
+// connects it.
+func New(cfg Config, specs []Spec) (*Runtime, error) {
+	cfg, err := cfg.withDefaults()
+	if err != nil {
+		return nil, err
+	}
+	rt := &Runtime{cfg: cfg, router: router.New(cfg.Bus)}
+	ids := make(map[uint64]bool)
+	names := make(map[string]bool)
+	for _, s := range specs {
+		switch {
+		case s.ID == 0 || s.Name == "" || s.Socket == "":
+			err = fmt.Errorf("runtime: game %q needs an ID, a name and a socket", s.Name)
+		case ids[s.ID]:
+			err = fmt.Errorf("runtime: game ID %d is used twice", s.ID)
+		case names[s.Name]:
+			err = fmt.Errorf("runtime: game name %q is used twice", s.Name)
+		}
+		if err != nil {
+			rt.closeGames()
+			return nil, err
+		}
+		ids[s.ID], names[s.Name] = true, true
+		g, err := newGame(rt, s)
+		if err != nil {
+			rt.closeGames()
+			return nil, err
+		}
+		rt.games = append(rt.games, g)
+	}
+	return rt, nil
+}
+
+func (rt *Runtime) closeGames() {
+	for _, g := range rt.games {
+		g.sub.Close()
+		<-g.busDone
+	}
+}
+
+// Run keeps every game running until ctx ends. It then closes their rooms,
+// telling each game, stops the processes it started and returns.
+func (rt *Runtime) Run(ctx context.Context) {
+	var wg sync.WaitGroup
+	for _, g := range rt.games {
+		wg.Go(func() { g.run(ctx) })
+	}
+	wg.Wait()
+}
+
+// SessionEnded takes the player of an ended client session out of every
+// room it was in. A session that is only dropped, and may still resume,
+// has not ended.
+func (rt *Runtime) SessionEnded(session string) {
+	for _, g := range rt.games {
+		g.sessionEnded(session)
+	}
+}

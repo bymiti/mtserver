@@ -9,12 +9,16 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 
 	"github.com/goforgames/gopherserver/internal/bus"
 	"github.com/goforgames/gopherserver/internal/gateway"
+	"github.com/goforgames/gopherserver/internal/registry"
+	"github.com/goforgames/gopherserver/internal/runtime"
 	"github.com/goforgames/gopherserver/internal/store"
 	"github.com/goforgames/gopherserver/internal/storeapi"
+	"github.com/goforgames/gopherserver/internal/unixsock"
 )
 
 func main() {
@@ -29,13 +33,22 @@ func main() {
 func runUntilSignal(logger *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return run(ctx, os.Getenv, logger)
+	return run(ctx, os.Getenv, logger, nil)
+}
+
+// listening says where a started server listens.
+type listening struct {
+	tcp, ws     string // client listen addresses
+	storeSocket string // store API socket path, or empty
 }
 
 // run connects to the stores, brings the Postgres schema up to date, and
-// serves clients, and games when a store socket is set, until ctx is done.
-// It then shuts both down gracefully. A clean stop returns nil.
-func run(ctx context.Context, getenv func(string) string, logger *slog.Logger) error {
+// serves clients, the store API when its socket is set, and the configured
+// games, until ctx is done. ready, when set, learns where the server
+// listens once it has started. At the end it stops the gateway and the
+// games, then the store API, so games can save while their rooms close. A
+// clean stop returns nil.
+func run(ctx context.Context, getenv func(string) string, logger *slog.Logger, ready func(listening)) error {
 	cfg, err := loadConfig(getenv)
 	if err != nil {
 		return err
@@ -60,15 +73,6 @@ func run(ctx context.Context, getenv func(string) string, logger *slog.Logger) e
 		}
 	}()
 
-	gw, err := gateway.New(gateway.Config{
-		Bus:              bus.NewLocal(),
-		Sessions:         gateway.NewSessionStore(rdb, ""),
-		Logger:           logger,
-		WebSocketOrigins: cfg.wsOrigins,
-	})
-	if err != nil {
-		return err
-	}
 	var lc net.ListenConfig
 	tcp, err := lc.Listen(ctx, "tcp", cfg.tcpAddr)
 	if err != nil {
@@ -79,24 +83,64 @@ func run(ctx context.Context, getenv func(string) string, logger *slog.Logger) e
 		_ = tcp.Close()
 		return fmt.Errorf("websocket listener: %w", err)
 	}
-
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	storeDone := make(chan error, 1)
-	storeSocket := ""
+	var storeLn net.Listener
 	if cfg.storeSocket != "" {
-		ln, err := storeapi.Listen(ctx, cfg.storeSocket)
-		if err != nil {
+		if storeLn, err = unixsock.Listen(ctx, cfg.storeSocket); err != nil {
 			_ = tcp.Close()
 			_ = ws.Close()
 			return err
 		}
-		storeSocket = ln.Addr().String()
-		srv := storeapi.NewServer(store.New(pg), logger)
+	}
+
+	b := bus.NewLocal()
+	var rt *runtime.Runtime // set below; no session ends before the gateway serves
+	gw, err := gateway.New(gateway.Config{
+		Bus:              b,
+		Sessions:         gateway.NewSessionStore(rdb, ""),
+		Logger:           logger,
+		WebSocketOrigins: cfg.wsOrigins,
+		SessionEnded:     func(id string) { rt.SessionEnded(id) },
+	})
+	reg := registry.New(store.NewRoomDirectory(rdb, ""), 0, logger)
+	if err == nil {
+		// The runtime comes last: it starts answering at the games' addresses,
+		// which only serve stops.
+		rt, err = runtime.New(runtime.Config{
+			Bus: b, Registry: reg, Logger: logger, StoreSocket: cfg.storeSocket,
+		}, cfg.games)
+	}
+	if err != nil {
+		_ = tcp.Close()
+		_ = ws.Close()
+		if storeLn != nil {
+			_ = storeLn.Close()
+		}
+		return err
+	}
+	return serve(ctx, logger, gw, rt, reg, store.New(pg), tcp, ws, storeLn, ready)
+}
+
+// serve runs the started parts until ctx is done or the store API fails,
+// then stops them in order.
+func serve(ctx context.Context, logger *slog.Logger, gw *gateway.Server, rt *runtime.Runtime,
+	reg *registry.Registry, st *store.Store, tcp, ws, storeLn net.Listener, ready func(listening),
+) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	// The store API outlives the games, so a game can still save while
+	// its rooms close.
+	storeCtx, stopStore := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopStore()
+
+	l := listening{tcp: tcp.Addr().String(), ws: ws.Addr().String()}
+	storeDone := make(chan error, 1)
+	if storeLn != nil {
+		l.storeSocket = storeLn.Addr().String()
+		srv := storeapi.NewServer(st, logger)
 		go func() {
-			err := srv.Serve(ctx, ln)
+			err := srv.Serve(storeCtx, storeLn)
 			if err != nil {
-				cancel() // stop the gateway too
+				cancel() // stop the rest too
 			}
 			storeDone <- err
 		}()
@@ -104,10 +148,18 @@ func run(ctx context.Context, getenv func(string) string, logger *slog.Logger) e
 		storeDone <- nil
 	}
 
-	logger.Info("gopherserver started", "tcp", tcp.Addr().String(), "websocket", ws.Addr().String(),
-		"store_socket", storeSocket)
-	err = gw.Serve(ctx, tcp, ws)
+	var wg sync.WaitGroup
+	wg.Go(func() { reg.Run(ctx) })
+	wg.Go(func() { rt.Run(ctx) })
+
+	logger.Info("gopherserver started", "tcp", l.tcp, "websocket", l.ws, "store_socket", l.storeSocket)
+	if ready != nil {
+		ready(l)
+	}
+	err := gw.Serve(ctx, tcp, ws)
 	cancel()
+	wg.Wait()
+	stopStore()
 	if serr := <-storeDone; serr != nil {
 		err = errors.Join(err, fmt.Errorf("store api: %w", serr))
 	}

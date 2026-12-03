@@ -1,0 +1,390 @@
+package runtime
+
+import (
+	"context"
+	"maps"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/goforgames/gopherserver/internal/bus"
+	"github.com/goforgames/gopherserver/internal/contract"
+	"github.com/goforgames/gopherserver/internal/protocol"
+)
+
+// Events a room's loop handles besides client messages.
+type (
+	// creatorJoin joins the client that created the room.
+	creatorJoin struct {
+		e       bus.Envelope
+		session string
+	}
+	// playerGone removes the player of an ended session.
+	playerGone struct{ session string }
+	// timerFired delivers a timer the game set.
+	timerFired struct {
+		id   uint64
+		name string
+	}
+	// closeRoom closes the room, telling the game unless its connection
+	// is lost.
+	closeRoom struct {
+		reason string
+		lost   bool
+	}
+)
+
+// room is one room of a game. Its loop handles client messages and events
+// one at a time; the game's host calls read its members and timers under
+// mu from the connection's reader.
+type room struct {
+	g      *game
+	id     uint64
+	conn   *gameConn
+	tick   time.Duration
+	sub    bus.Subscription
+	events *queue[any]
+	done   chan struct{} // closed once the loop has returned
+
+	mu        sync.Mutex
+	members   map[string]struct{}
+	timers    map[uint64]*time.Timer
+	lastTimer uint64
+	closed    bool
+}
+
+func newRoom(g *game, conn *gameConn, info gameInfo, id uint64, sub bus.Subscription) *room {
+	return &room{
+		g:       g,
+		id:      id,
+		conn:    conn,
+		tick:    info.tick,
+		sub:     sub,
+		events:  newQueue[any](),
+		done:    make(chan struct{}),
+		members: make(map[string]struct{}),
+		timers:  make(map[uint64]*time.Timer),
+	}
+}
+
+func (r *room) target() protocol.Target { return roomTarget(r.id) }
+func (r *room) address() bus.Address    { return bus.Room(r.id) }
+
+// requestClose asks the loop to close the room, telling the game.
+func (r *room) requestClose(reason string) { r.events.push(closeRoom{reason: reason}) }
+
+// lose asks the loop to close the room because its game is gone.
+func (r *room) lose() { r.events.push(closeRoom{reason: contract.ReasonGameLost, lost: true}) }
+
+// run is the room's loop.
+func (r *room) run() {
+	defer close(r.done)
+	var tickC <-chan time.Time
+	if r.tick > 0 {
+		t := time.NewTicker(r.tick)
+		defer t.Stop()
+		tickC = t.C
+	}
+	var batch []any
+	var ticks uint64
+	for {
+		var closing *closeRoom
+		select {
+		case e := <-r.sub.C():
+			closing = r.client(e, &batch)
+		case <-r.events.signal:
+			for _, ev := range r.events.take() {
+				// A lost game wins over any other reason: the game can no
+				// longer be told.
+				if c := r.event(ev); c != nil && (closing == nil || c.lost) {
+					closing = c
+				}
+			}
+		case <-tickC:
+			ticks++
+			if batch == nil {
+				batch = []any{}
+			}
+			r.notify(contract.Tick, map[string]any{"tick": ticks, "messages": batch})
+			batch = nil
+		}
+		if closing != nil {
+			r.finish(*closing)
+			return
+		}
+	}
+}
+
+// client handles one message a client sent to the room.
+func (r *room) client(e bus.Envelope, batch *[]any) *closeRoom {
+	session, ok := e.From.SessionID()
+	m := e.Message
+	if !ok || (m.Kind != protocol.KindRequest && m.Kind != protocol.KindMessage) {
+		return nil
+	}
+	member := r.isMember(session)
+	switch m.Name {
+	case contract.ClientJoinRoom:
+		if m.Kind != protocol.KindRequest {
+			return nil
+		}
+		if member {
+			r.g.rt.replyError(e, protocol.ErrorBody{Code: protocol.CodeForbidden, Text: "already in the room"})
+			return nil
+		}
+		joined, eb := r.join(session)
+		if eb != nil {
+			r.g.rt.replyError(e, *eb)
+			return nil
+		}
+		r.g.rt.reply(e, joined)
+		return nil
+	case contract.ClientLeaveRoom:
+		if !member {
+			r.g.rt.answerError(e, protocol.ErrorBody{Code: protocol.CodeForbidden, Text: "not in the room"})
+			return nil
+		}
+		empty := r.leave(session)
+		if m.Kind == protocol.KindRequest {
+			r.g.rt.reply(e, nil)
+		}
+		if empty {
+			return &closeRoom{reason: contract.ReasonEmpty}
+		}
+		return nil
+	}
+	if !member {
+		r.g.rt.answerError(e, protocol.ErrorBody{Code: protocol.CodeForbidden, Text: "not in the room"})
+		return nil
+	}
+	body := map[string]any{"player": session, "name": m.Name, "body": m.Body}
+	switch {
+	case m.Kind == protocol.KindMessage && r.tick > 0:
+		*batch = append(*batch, body)
+	case m.Kind == protocol.KindMessage:
+		r.notify(contract.PlayerMessage, body)
+	default:
+		reply, err := r.call(contract.PlayerMessage, body)
+		if err != nil {
+			r.g.rt.replyError(e, r.g.errorFor(err))
+			return nil
+		}
+		r.g.rt.reply(e, reply)
+	}
+	return nil
+}
+
+// event handles one event from the queue and returns the close it asks for.
+func (r *room) event(ev any) *closeRoom {
+	switch ev := ev.(type) {
+	case creatorJoin:
+		joined, eb := r.join(ev.session)
+		if eb != nil {
+			r.g.rt.replyError(ev.e, *eb)
+			return &closeRoom{reason: contract.ReasonEmpty}
+		}
+		r.g.rt.reply(ev.e, map[string]any{"room": r.id, "joined": joined})
+	case playerGone:
+		if r.isMember(ev.session) && r.leave(ev.session) {
+			return &closeRoom{reason: contract.ReasonEmpty}
+		}
+	case timerFired:
+		r.mu.Lock()
+		_, live := r.timers[ev.id]
+		delete(r.timers, ev.id)
+		r.mu.Unlock()
+		if live {
+			r.notify(contract.Timer, map[string]any{"timer": ev.id, "name": ev.name})
+		}
+	case closeRoom:
+		return &ev
+	}
+	return nil
+}
+
+// join asks the game to let session's player in. The player is a member
+// while the game decides, so what the game sends it meanwhile arrives, and
+// stops being one if the game refuses.
+func (r *room) join(session string) (any, *protocol.ErrorBody) {
+	r.mu.Lock()
+	r.members[session] = struct{}{}
+	r.mu.Unlock()
+	joined, err := r.call(contract.PlayerJoined, map[string]any{"player": session})
+	r.mu.Lock()
+	if err != nil {
+		delete(r.members, session)
+	}
+	n := len(r.members)
+	r.mu.Unlock()
+	if err != nil {
+		eb := r.g.errorFor(err)
+		return nil, &eb
+	}
+	r.g.rt.cfg.Registry.SetPlayers(r.id, n)
+	return joined, nil
+}
+
+// leave removes session's player, tells the game and reports whether the
+// room is now empty.
+func (r *room) leave(session string) (empty bool) {
+	r.mu.Lock()
+	delete(r.members, session)
+	n := len(r.members)
+	r.mu.Unlock()
+	r.g.rt.cfg.Registry.SetPlayers(r.id, n)
+	r.notify(contract.PlayerLeft, map[string]any{"player": session})
+	return n == 0
+}
+
+func (r *room) isMember(session string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, ok := r.members[session]
+	return ok
+}
+
+// call sends the game a request about the room.
+func (r *room) call(name string, body any) (any, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), r.g.rt.cfg.CallTimeout)
+	defer cancel()
+	return r.conn.call(ctx, r.target(), name, body)
+}
+
+// notify sends the game a message about the room. A lost connection
+// closes the room through the game, so a failure here needs no handling.
+func (r *room) notify(name string, body any) {
+	if err := r.conn.notify(r.target(), name, body); err != nil {
+		r.g.log.Debug("message to game failed", "room", r.id, "event", name, "err", err)
+	}
+}
+
+// send delivers a message from the room to one member and reports whether
+// the player is a member.
+func (r *room) send(player, name string, body any) bool {
+	if !r.isMember(player) {
+		return false
+	}
+	r.deliver(player, protocol.Message{Kind: protocol.KindMessage, Name: name, Body: body})
+	return true
+}
+
+// broadcast delivers a message from the room to every member not in except.
+func (r *room) broadcast(name string, body any, except []string) {
+	r.mu.Lock()
+	players := slices.Sorted(maps.Keys(r.members))
+	r.mu.Unlock()
+	for _, p := range players {
+		if !slices.Contains(except, p) {
+			r.deliver(p, protocol.Message{Kind: protocol.KindMessage, Name: name, Body: body})
+		}
+	}
+}
+
+func (r *room) deliver(session string, m protocol.Message) {
+	ctx, cancel := context.WithTimeout(context.Background(), deliverTimeout)
+	defer cancel()
+	if err := r.g.rt.router.ToClient(ctx, r.address(), session, m); err != nil {
+		r.g.log.Debug("message to player not delivered", "room", r.id, "player", session, "err", err)
+	}
+}
+
+// setTimer starts a one-shot timer and returns its ID, or false once the
+// room is closing.
+func (r *room) setTimer(name string, delay time.Duration) (uint64, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return 0, false
+	}
+	r.lastTimer++
+	id := r.lastTimer
+	r.timers[id] = time.AfterFunc(delay, func() { r.events.push(timerFired{id: id, name: name}) })
+	return id, true
+}
+
+// cancelTimer stops a timer and reports whether it had not fired yet.
+func (r *room) cancelTimer(id uint64) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t, ok := r.timers[id]
+	if !ok {
+		return false
+	}
+	delete(r.timers, id)
+	t.Stop()
+	return true
+}
+
+// finish closes the room: clients can no longer reach it, the game is told
+// unless it is lost, and the remaining players learn that it closed.
+func (r *room) finish(c closeRoom) {
+	r.sub.Close()
+	if !c.lost {
+		if _, err := r.call(contract.RoomClosing, map[string]any{"reason": c.reason}); err != nil {
+			r.g.log.Warn("game did not close the room cleanly", "room", r.id, "err", err)
+		}
+	}
+	r.mu.Lock()
+	r.closed = true
+	for _, t := range r.timers {
+		t.Stop()
+	}
+	clear(r.timers)
+	players := slices.Sorted(maps.Keys(r.members))
+	r.mu.Unlock()
+	r.g.removeRoom(r)
+
+	closed := protocol.ErrorBody{Code: protocol.CodeNotFound, Text: "the room closed"}
+	for e := range r.sub.C() {
+		if e.Message.Kind == protocol.KindRequest {
+			r.g.rt.replyError(e, closed)
+		}
+	}
+	for _, ev := range r.events.take() {
+		if cj, ok := ev.(creatorJoin); ok {
+			r.g.rt.replyError(cj.e, closed)
+		}
+	}
+	for _, p := range players {
+		r.deliver(p, protocol.Message{Kind: protocol.KindMessage, Name: contract.ClientRoomClosed,
+			Body: map[string]any{"reason": c.reason}})
+	}
+	r.g.log.Info("room closed", "room", r.id, "reason", c.reason)
+}
+
+// reply answers client request e with body.
+func (rt *Runtime) reply(e bus.Envelope, body any) {
+	ctx, cancel := context.WithTimeout(context.Background(), deliverTimeout)
+	defer cancel()
+	if err := rt.router.Reply(ctx, e, body); err != nil {
+		rt.cfg.Logger.Debug("reply not delivered", "to", e.From, "err", err)
+	}
+}
+
+// replyError answers client request e with an error.
+func (rt *Runtime) replyError(e bus.Envelope, eb protocol.ErrorBody) {
+	ctx, cancel := context.WithTimeout(context.Background(), deliverTimeout)
+	defer cancel()
+	if err := rt.router.ReplyErrorBody(ctx, e, eb); err != nil {
+		rt.cfg.Logger.Debug("reply not delivered", "to", e.From, "err", err)
+	}
+}
+
+// answerError answers a client request with an error, or reports the
+// failure of a one-way message with an unsolicited error.
+func (rt *Runtime) answerError(e bus.Envelope, eb protocol.ErrorBody) {
+	if e.Message.Kind == protocol.KindRequest {
+		rt.replyError(e, eb)
+		return
+	}
+	session, ok := e.From.SessionID()
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), deliverTimeout)
+	defer cancel()
+	m := protocol.Message{Kind: protocol.KindError, Body: eb.Body()}
+	if err := rt.router.ToClient(ctx, e.To, session, m); err != nil {
+		rt.cfg.Logger.Debug("error not delivered", "to", e.From, "err", err)
+	}
+}

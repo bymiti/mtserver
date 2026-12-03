@@ -1,0 +1,95 @@
+package sdk
+
+import (
+	"context"
+	"log/slog"
+	"time"
+
+	"github.com/goforgames/gopherserver/internal/contract"
+)
+
+// host carries a game's host calls to the server. A game process reaches
+// the core over its socket; another runtime can carry them its own way.
+type host interface {
+	// call sends a request about room id and returns the answer.
+	call(ctx context.Context, room uint64, name string, body any) (any, error)
+	// notify sends a one-way message about room id.
+	notify(room uint64, name string, body any) error
+}
+
+// callTimeout bounds a host call that waits for an answer.
+const callTimeout = 10 * time.Second
+
+// Room is one room of a game, as its handler sees it: its ID and the host
+// calls it can make. Its methods are safe to call from any goroutine.
+type Room struct {
+	id    uint64
+	host  host
+	store *Store
+	ctx   context.Context
+}
+
+// ID returns the room's ID.
+func (r *Room) ID() uint64 { return r.id }
+
+// Context returns a context that ends when the room closes or its
+// connection to the server is lost.
+func (r *Room) Context() context.Context { return r.ctx }
+
+// Store returns the game's store, whose keys live in the game's own
+// namespace.
+func (r *Room) Store() *Store { return r.store }
+
+// Send sends a message named name with body to one player of the room.
+func (r *Room) Send(player, name string, body any) error {
+	return r.host.notify(r.id, contract.Send, map[string]any{"player": player, "name": name, "body": body})
+}
+
+// Broadcast sends a message to every player of the room except the
+// players listed in except.
+func (r *Room) Broadcast(name string, body any, except ...string) error {
+	args := map[string]any{"name": name, "body": body}
+	if len(except) > 0 {
+		args["except"] = contract.StringsValue(except)
+	}
+	return r.host.notify(r.id, contract.Broadcast, args)
+}
+
+// SetTimer sets a one-shot timer that fires after delay, rounded down to
+// milliseconds, and returns its ID. The room's TimerHandler gets it with
+// name.
+func (r *Room) SetTimer(name string, delay time.Duration) (uint64, error) {
+	ctx, cancel := context.WithTimeout(r.ctx, callTimeout)
+	defer cancel()
+	body, err := r.host.call(ctx, r.id, contract.SetTimer,
+		map[string]any{"name": name, "delay_ms": uint64(max(delay, 0) / time.Millisecond)})
+	if err != nil {
+		return 0, err
+	}
+	a := contract.ReadArgs(body)
+	id := a.Uint("timer")
+	return id, a.Err
+}
+
+// CancelTimer cancels a timer and reports whether it had not fired yet.
+func (r *Room) CancelTimer(id uint64) (bool, error) {
+	ctx, cancel := context.WithTimeout(r.ctx, callTimeout)
+	defer cancel()
+	body, err := r.host.call(ctx, r.id, contract.CancelTimer, map[string]any{"timer": id})
+	if err != nil {
+		return false, err
+	}
+	cancelled, _ := contract.ReadArgs(body).Any("cancelled").(bool)
+	return cancelled, nil
+}
+
+// Close asks the server to close the room. The handler's Closing runs
+// once the server does.
+func (r *Room) Close(reason string) error {
+	return r.host.notify(r.id, contract.CloseRoom, map[string]any{"reason": reason})
+}
+
+// Log writes a line to the server's log, tagged with the game and room.
+func (r *Room) Log(level slog.Level, message string) error {
+	return r.host.notify(r.id, contract.Log, map[string]any{"level": level.String(), "message": message})
+}

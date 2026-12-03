@@ -149,8 +149,16 @@ func serve(ctx context.Context, logger *slog.Logger, gw *gateway.Server, rt *run
 		storeDone <- nil
 	}
 
+	// The registry outlives the games too, so the rooms they close leave
+	// the room directory.
+	regCtx, stopReg := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopReg()
+	regDone := make(chan struct{})
+	go func() {
+		defer close(regDone)
+		reg.Run(regCtx)
+	}()
 	var wg sync.WaitGroup
-	wg.Go(func() { reg.Run(ctx) })
 	wg.Go(func() { rt.Run(ctx) })
 
 	logger.Info("gopherserver started", "tcp", l.tcp, "websocket", l.ws, "store_socket", l.storeSocket)
@@ -160,6 +168,8 @@ func serve(ctx context.Context, logger *slog.Logger, gw *gateway.Server, rt *run
 	err := gw.Serve(ctx, tcp, ws)
 	cancel()
 	wg.Wait()
+	stopReg()
+	<-regDone
 	stopStore()
 	if serr := <-storeDone; serr != nil {
 		err = errors.Join(err, fmt.Errorf("store api: %w", serr))

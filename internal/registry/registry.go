@@ -23,8 +23,10 @@ type Room = store.Room
 
 // Registry keeps the rooms of this core in memory and, when it has a room
 // directory, lists them there too, refreshing each entry before it
-// expires. The directory can always be rebuilt from memory, so a failed
-// directory write is logged, not returned.
+// expires. Callers never wait on the directory: a change marks the room,
+// and Run writes it from one goroutine. The directory can always be
+// rebuilt from memory, so a failed directory write is logged, not
+// returned.
 type Registry struct {
 	dir    *store.RoomDirectory
 	ttl    time.Duration
@@ -32,11 +34,10 @@ type Registry struct {
 
 	mu    sync.Mutex
 	rooms map[uint64]Room
-	last  uint64 // last ID handed out without a directory
+	last  uint64              // last ID handed out without a directory
+	dirty map[uint64]struct{} // rooms whose directory entry is out of date
 
-	// dirMu orders directory writes, so a refresh never lists a room
-	// again after its removal.
-	dirMu sync.Mutex
+	wake chan struct{} // signals Run that rooms are dirty
 }
 
 // New returns a registry that lists rooms in dir with entries living ttl;
@@ -49,7 +50,11 @@ func New(dir *store.RoomDirectory, ttl time.Duration, logger *slog.Logger) *Regi
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Registry{dir: dir, ttl: ttl, logger: logger, rooms: make(map[uint64]Room)}
+	return &Registry{
+		dir: dir, ttl: ttl, logger: logger,
+		rooms: make(map[uint64]Room), dirty: make(map[uint64]struct{}),
+		wake: make(chan struct{}, 1),
+	}
 }
 
 // NewID returns an ID for a new room.
@@ -67,8 +72,9 @@ func (r *Registry) NewID(ctx context.Context) (uint64, error) {
 func (r *Registry) Add(room Room) {
 	r.mu.Lock()
 	r.rooms[room.ID] = room
+	r.markLocked(room.ID)
 	r.mu.Unlock()
-	r.put(room.ID)
+	r.signal()
 }
 
 // SetPlayers records how many players are in room id.
@@ -78,10 +84,11 @@ func (r *Registry) SetPlayers(id uint64, n int) {
 	if ok {
 		room.Players = n
 		r.rooms[id] = room
+		r.markLocked(id)
 	}
 	r.mu.Unlock()
 	if ok {
-		r.put(id)
+		r.signal()
 	}
 }
 
@@ -90,16 +97,12 @@ func (r *Registry) Remove(id uint64) {
 	r.mu.Lock()
 	_, ok := r.rooms[id]
 	delete(r.rooms, id)
-	r.mu.Unlock()
-	if !ok || r.dir == nil {
-		return
+	if ok {
+		r.markLocked(id)
 	}
-	r.dirMu.Lock()
-	defer r.dirMu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), directoryTimeout)
-	defer cancel()
-	if _, err := r.dir.Remove(ctx, id); err != nil {
-		r.logger.Warn("removing a room from the directory", "room", id, "err", err)
+	r.mu.Unlock()
+	if ok {
+		r.signal()
 	}
 }
 
@@ -123,8 +126,10 @@ func (r *Registry) Rooms() []Room {
 	return out
 }
 
-// Run refreshes the directory entries of every room until ctx ends. It
-// returns at once when the registry has no directory.
+// Run writes room changes to the directory and refreshes every room's
+// entry, until ctx ends. It then writes the changes still waiting, within
+// directoryTimeout, and returns. Changes made after Run returns stay in
+// memory only. It returns at once when the registry has no directory.
 func (r *Registry) Run(ctx context.Context) {
 	if r.dir == nil {
 		return
@@ -134,29 +139,76 @@ func (r *Registry) Run(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
+			fctx, cancel := context.WithTimeout(context.Background(), directoryTimeout)
+			defer cancel()
+			r.flush(fctx, nil)
 			return
+		// A write under way when ctx ends still completes, so the change
+		// it carries is not lost; the rest waits for the final flush.
+		case <-r.wake:
+			r.flush(context.Background(), ctx.Done())
 		case <-t.C:
 			for _, room := range r.Rooms() {
-				r.put(room.ID)
+				if ctx.Err() != nil {
+					break
+				}
+				r.write(context.Background(), room.ID)
 			}
 		}
 	}
 }
 
-// put lists room id in the directory as the registry now knows it, unless
-// it has been removed.
-func (r *Registry) put(id uint64) {
+func (r *Registry) markLocked(id uint64) {
+	if r.dir != nil {
+		r.dirty[id] = struct{}{}
+	}
+}
+
+func (r *Registry) signal() {
 	if r.dir == nil {
 		return
 	}
-	r.dirMu.Lock()
-	defer r.dirMu.Unlock()
+	select {
+	case r.wake <- struct{}{}:
+	default:
+	}
+}
+
+// flush writes every room marked since the last flush. Once stop closes
+// it marks the rooms it has not written again and returns.
+func (r *Registry) flush(ctx context.Context, stop <-chan struct{}) {
+	r.mu.Lock()
+	ids := slices.Sorted(maps.Keys(r.dirty))
+	clear(r.dirty)
+	r.mu.Unlock()
+	for i, id := range ids {
+		select {
+		case <-stop:
+			r.mu.Lock()
+			for _, id := range ids[i:] {
+				r.dirty[id] = struct{}{}
+			}
+			r.mu.Unlock()
+			return
+		default:
+		}
+		r.write(ctx, id)
+	}
+}
+
+// write brings room id's directory entry in line with memory: it lists the
+// room as the registry now knows it, or removes it once it is gone. Only
+// Run writes, so a write never lists a room again after its removal.
+func (r *Registry) write(ctx context.Context, id uint64) {
+	ctx, cancel := context.WithTimeout(ctx, directoryTimeout)
+	defer cancel()
 	room, ok := r.Get(id)
 	if !ok {
+		if _, err := r.dir.Remove(ctx, id); err != nil {
+			r.logger.Warn("removing a room from the directory", "room", id, "err", err)
+		}
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), directoryTimeout)
-	defer cancel()
 	if err := r.dir.Put(ctx, room, r.ttl); err != nil {
 		r.logger.Warn("listing a room in the directory", "room", room.ID, "err", err)
 	}

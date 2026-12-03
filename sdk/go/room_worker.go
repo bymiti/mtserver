@@ -27,7 +27,11 @@ type jobQueue struct {
 	mu     sync.Mutex
 	items  []any
 	closed bool
-	signal chan struct{} // holds a token while items is not empty
+	// dropping is set while the queue refuses jobs for being full, until
+	// the room takes what waits.
+	dropping bool
+	warned   bool          // the drops since then have been reported
+	signal   chan struct{} // holds a token while items is not empty
 }
 
 // push queues job and reports false once the queue is closed.
@@ -38,6 +42,7 @@ func (q *jobQueue) push(job any) bool { return q.pushBelow(job, -1) }
 func (q *jobQueue) pushBelow(job any, limit int) bool {
 	q.mu.Lock()
 	if q.closed || (limit >= 0 && len(q.items) >= limit) {
+		q.dropping = q.dropping || !q.closed
 		q.mu.Unlock()
 		return false
 	}
@@ -50,9 +55,21 @@ func (q *jobQueue) pushBelow(job any, limit int) bool {
 	return true
 }
 
+// startDropping reports whether the queue has been refusing jobs for being
+// full, and is told so for the first time since the room last took what
+// waited.
+func (q *jobQueue) startDropping() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	first := q.dropping && !q.warned
+	q.warned = q.warned || q.dropping
+	return first
+}
+
 func (q *jobQueue) take() []any {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	q.dropping, q.warned = false, false
 	items := q.items
 	q.items = nil
 	return items

@@ -391,7 +391,8 @@ func TestOutOfOrderMessageIsFatal(t *testing.T) {
 }
 
 // TestShutdownAsksClientsToResume stops the server and checks that a
-// connected client is told to come back and resume.
+// connected client is told to come back and resume, and that it can resume
+// on the next server.
 func TestShutdownAsksClientsToResume(t *testing.T) {
 	for _, name := range []string{"tcp", "websocket"} {
 		t.Run(name, func(t *testing.T) {
@@ -419,6 +420,18 @@ func TestShutdownAsksClientsToResume(t *testing.T) {
 				t.Fatalf("got %+v (%v), want a bye that asks to resume", m, err)
 			}
 			<-stopped
+
+			next := newEnv(t, nil)
+			resumed, err := c.ResumeOn(ctx, next.dialers()[name])
+			if err != nil {
+				t.Fatalf("resume on the next server: %v", err)
+			}
+			if resumed.LastReceived != 1 {
+				t.Fatalf("server last received %d, want 1", resumed.LastReceived)
+			}
+			if reply := call(t, c, "echo", "again"); reply.Body != "again" || reply.ID != 3 {
+				t.Fatalf("reply on the next server: %+v", reply)
+			}
 		})
 	}
 }

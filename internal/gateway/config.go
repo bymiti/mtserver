@@ -17,6 +17,7 @@ const (
 	DefaultWriteTimeout     = 10 * time.Second
 	DefaultShutdownTimeout  = 10 * time.Second
 	DefaultReplayLimit      = 4096
+	DefaultReplayBytes      = wire.MaxFrameLimit
 	DefaultSessionBuffer    = 256
 )
 
@@ -52,6 +53,10 @@ type Config struct {
 	// A session that goes past it ends, since it can no longer replay every
 	// message its client may have missed.
 	ReplayLimit int
+	// ReplayBytes is the most payload bytes a session keeps unacknowledged.
+	// A session that goes past it ends like one past ReplayLimit, and a
+	// single message larger than it is not sent.
+	ReplayBytes int
 	// SessionBuffer is how many bus messages wait for a session before
 	// senders block.
 	SessionBuffer int
@@ -79,6 +84,10 @@ func (c Config) withDefaults() (Config, error) {
 	setDefault(&c.WriteTimeout, DefaultWriteTimeout)
 	setDefault(&c.ShutdownTimeout, DefaultShutdownTimeout)
 	setDefault(&c.ReplayLimit, DefaultReplayLimit)
+	setDefault(&c.ReplayBytes, DefaultReplayBytes)
+	if c.ReplayBytes < wire.MinFrameLimit {
+		return c, errors.New("gateway: Config.ReplayBytes is below the protocol's smallest frame limit")
+	}
 	setDefault(&c.SessionBuffer, DefaultSessionBuffer)
 	return c, nil
 }
@@ -93,6 +102,8 @@ func setDefault[T comparable](v *T, def T) {
 // readTimeout is how long a connection may stay silent.
 func (c Config) readTimeout() time.Duration { return missedHeartbeats * c.Heartbeat }
 
-// attachedTTL is the token lifetime while a client is connected: long
-// enough to outlast the latest a drop can be noticed plus the resume window.
-func (c Config) attachedTTL() time.Duration { return c.readTimeout() + c.ResumeWindow }
+// attachedTTL is the token lifetime while a client is connected. The
+// connection resets it at most once per heartbeat interval, so it lasts
+// that interval plus the latest a drop can be noticed plus the resume
+// window.
+func (c Config) attachedTTL() time.Duration { return c.Heartbeat + c.readTimeout() + c.ResumeWindow }

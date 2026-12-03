@@ -301,8 +301,11 @@ sends **resume** instead of hello:
 
 Rules:
 
-- **Tokens are single use.** Every welcome and resumed carries a new token, and
-  the previous one stops working. A token is opaque to the client.
+- **Tokens are single use.** Every welcome and resumed carries a new token. The
+  token a resume used keeps working until the client sends its first message
+  on the resumed connection, so a client that loses the connection before the
+  resumed reply arrives can resume again with it. After that only the new
+  token works. A token is opaque to the client.
 - **Replay.** Each side keeps the session messages it sent until the peer
   acknowledges them. After a resume, each side resends, in order, every
   session message with an `id` greater than the peer's `last_received`, then
@@ -310,7 +313,12 @@ Rules:
 - **Rejection.** If the session is unknown or expired, the token is wrong, or
   the server no longer holds every message the client has not acknowledged, the
   server sends an error with code `resume_rejected` and `id` 0 and closes the
-  connection. The client then starts a new session with hello.
+  connection. The client then starts a new session with hello. An unknown
+  session and a wrong token get the same answer.
+- **Frame limit.** If a message the server has to replay is larger than the
+  resume's `max_frame`, the server sends `resume_rejected` with `details` set
+  to `{"max_frame": the size needed}`. The session and token stay as they
+  were, so the client can resume again with a larger `max_frame`.
 - The version is negotiated again on resume, as in hello.
 
 ### Heartbeats
@@ -334,7 +342,7 @@ connection as dropped; the session stays resumable for `resume_window_ms`.
 | Key | Type | Required | Meaning |
 |---|---|---|---|
 | `reason` | string | no | Short machine-readable reason, such as `shutdown`, at most 255 bytes |
-| `resume` | bool | no | When true, the client should reconnect and resume, as during a server update. When false or missing, the session has ended and its token no longer works. |
+| `resume` | bool | no | When true, the client should reconnect and resume, as during a server update or restart. When false or missing, the session has ended and its token no longer works. |
 
 ### Errors
 

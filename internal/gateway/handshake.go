@@ -98,7 +98,8 @@ func (c *conn) hello(m protocol.Message) (*session, uint64, *fatal) {
 	return sess, 0, nil
 }
 
-// resume continues an existing session on this connection.
+// resume continues an existing session on this connection. The token is
+// checked before anything about the session is told to the client.
 func (c *conn) resume(m protocol.Message) (*session, uint64, *fatal) {
 	r, err := protocol.ParseResume(m)
 	if err != nil {
@@ -108,29 +109,21 @@ func (c *conn) resume(m protocol.Message) (*session, uint64, *fatal) {
 	if f != nil {
 		return nil, 0, f
 	}
-	sess := c.srv.lookupSession(r.Session)
-	if sess == nil {
-		// The token, if Redis still has one, is left to expire: deleting it
-		// here would let anyone remove sessions by ID without their token.
-		return nil, 0, fail(protocol.CodeResumeRejected, "unknown or expired session")
-	}
-	if err := sess.checkResume(r.LastReceived); err != nil {
-		return nil, 0, fail(protocol.CodeResumeRejected, err.Error())
-	}
 	token := protocol.NewResumeToken()
-	ctx, cancel := c.srv.storeContext()
-	err = c.srv.cfg.Sessions.Rotate(ctx, sess.id, r.Token, token, c.srv.cfg.attachedTTL())
-	cancel()
-	switch {
-	case errors.Is(err, ErrTokenMismatch):
-		return nil, 0, fail(protocol.CodeResumeRejected, "the token does not match")
-	case err != nil:
-		c.srv.cfg.Logger.Error("rotating a session token", "session", sess.id, "err", err)
-		return nil, 0, fail(protocol.CodeInternal, "the session could not be resumed")
+	sess, f := c.srv.claimSession(r.Session, r.Token, token, int(r.MaxFrame))
+	if f != nil {
+		return nil, 0, f
 	}
+	// From here on the token r.Token keeps working until the client uses
+	// this connection, so a failure below leaves the session resumable.
 	old, lastRecv, err := sess.attach(c, r.LastReceived, int(r.MaxFrame))
 	if err != nil {
-		return nil, 0, fail(protocol.CodeResumeRejected, err.Error())
+		f := fail(protocol.CodeResumeRejected, err.Error())
+		var tl *heldTooLargeError
+		if errors.As(err, &tl) {
+			f.details = map[string]any{"max_frame": uint64(tl.size)}
+		}
+		return nil, 0, f
 	}
 	if old != nil {
 		old.kill() // the client moved to this connection before the drop was noticed
@@ -142,6 +135,7 @@ func (c *conn) resume(m protocol.Message) (*session, uint64, *fatal) {
 	if !c.writeMessage(reply) {
 		return sess, 0, dropped
 	}
+	c.unconfirmed = token
 	c.t.SetLimits(c.srv.cfg.MaxFrame, int(r.MaxFrame))
 	c.srv.cfg.Logger.Debug("session resumed", "session", sess.id, "remote", c.t.RemoteAddr())
 	return sess, r.LastReceived, nil
@@ -158,7 +152,8 @@ func (c *conn) writeMessage(m protocol.Message) bool {
 // route passes a session message from the client to its room or game, and
 // answers with not_found when nothing is there. The message is already
 // counted as received, so a connection drop does not cut its delivery
-// short; only a room that stays busy past the write timeout does.
+// short; only a room that stays busy past the write timeout does. A request
+// or one-way message that cannot be delivered gets an error back.
 func (c *conn) route(sess *session, m protocol.Message) {
 	ctx, cancel := c.srv.storeContext()
 	err := c.srv.router.FromClient(ctx, sess.id, m)
@@ -176,8 +171,12 @@ func (c *conn) route(sess *session, m protocol.Message) {
 		}
 	default:
 		c.srv.cfg.Logger.Warn("routing a client message", "session", sess.id, "err", err)
-		if m.Kind == protocol.KindRequest {
-			sess.sendError(m.ID, m.Target, protocol.ErrorBody{Code: protocol.CodeInternal})
+		e := protocol.ErrorBody{Code: protocol.CodeInternal, Text: "the message could not be delivered"}
+		switch m.Kind {
+		case protocol.KindRequest:
+			sess.sendError(m.ID, m.Target, e)
+		case protocol.KindMessage:
+			sess.sendError(0, m.Target, e)
 		}
 	}
 }

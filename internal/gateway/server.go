@@ -31,6 +31,10 @@ type Server struct {
 	sessions map[string]*session
 	wg       sync.WaitGroup // every goroutine the server starts
 	connWG   sync.WaitGroup // connections still being served
+
+	// restoreMu serializes restoring saved sessions, so two resumes of one
+	// session cannot both build it.
+	restoreMu sync.Mutex
 }
 
 // New returns a gateway configured by cfg.
@@ -112,13 +116,18 @@ func (s *Server) acceptTCP(ln net.Listener) error {
 }
 
 func (s *Server) serveWebSocket(w http.ResponseWriter, r *http.Request) {
+	// net/http starts this goroutine, and Close does not wait for it, so
+	// the server tracks it itself.
+	if !s.enter() {
+		http.Error(w, "shutting down", http.StatusServiceUnavailable)
+		return
+	}
+	defer s.wg.Done()
 	wc, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: s.cfg.WebSocketOrigins})
 	if err != nil {
 		s.cfg.Logger.Debug("websocket upgrade failed", "remote", r.RemoteAddr, "err", err)
 		return
 	}
-	// The handler runs for the connection's whole life, so the server's own
-	// tracking, not net/http's, covers it after the upgrade.
 	s.serveConn(transport.NewWebSocket(wc, r.RemoteAddr))
 }
 
@@ -159,8 +168,8 @@ func (s *Server) shutdown(tcp net.Listener, httpSrv *http.Server) {
 		<-done
 	}
 
-	// The sessions stay in Redis until their tokens expire; their in-memory
-	// state ends here.
+	// Each session's state moves to Redis next to its token, so its client
+	// can resume it on the next server until the token expires.
 	s.mu.Lock()
 	sessions := make([]*session, 0, len(s.sessions))
 	for _, ss := range s.sessions {
@@ -259,19 +268,37 @@ func (s *Server) newSession(writeMax int, token []byte) (*session, error) {
 	if err := s.cfg.Sessions.Create(ctx, id, token, s.cfg.attachedTTL()); err != nil {
 		return nil, err
 	}
-	sub, err := s.cfg.Bus.Subscribe(bus.Session(id), s.cfg.SessionBuffer)
+	ss, err := s.startSession(id, writeMax, nil)
 	if err != nil {
 		s.deleteToken(id)
 		return nil, err
 	}
+	return ss, nil
+}
+
+// startSession subscribes session id to the bus, registers it and starts
+// its pump. A session restored from st starts detached, with its resume
+// window running.
+func (s *Server) startSession(id string, writeMax int, st *sessionState) (*session, error) {
+	sub, err := s.cfg.Bus.Subscribe(bus.Session(id), s.cfg.SessionBuffer)
+	if err != nil {
+		return nil, err
+	}
 	ss := &session{srv: s, id: id, sub: sub, writeMax: writeMax}
+	if st != nil {
+		ss.restoreState(*st)
+	}
 
 	s.mu.Lock()
 	if s.closing {
 		s.mu.Unlock()
 		sub.Close()
-		s.deleteToken(id)
 		return nil, errors.New("gateway: shutting down")
+	}
+	if st != nil {
+		ss.mu.Lock()
+		ss.startExpiryLocked()
+		ss.mu.Unlock()
 	}
 	s.sessions[id] = ss
 	s.wg.Add(1)
@@ -281,6 +308,92 @@ func (s *Server) newSession(writeMax int, token []byte) (*session, error) {
 		ss.pump()
 	}()
 	return ss, nil
+}
+
+// errResumeRejected is the one answer to a resume whose session is unknown,
+// expired or holds another token, so a client without the token learns
+// nothing about the session.
+var errResumeRejected = fail(protocol.CodeResumeRejected, "unknown or expired session, or wrong token")
+
+// claimSession checks presented against session id's token and makes next
+// its pending token. It returns the session, restoring it from the state a
+// stopped server saved when no session of that ID is in memory.
+func (s *Server) claimSession(id string, presented, next []byte, writeMax int) (*session, *fatal) {
+	if sess := s.lookupSession(id); sess != nil {
+		if _, f := s.rotate(id, presented, next, false); f != nil {
+			return nil, f
+		}
+		return sess, nil
+	}
+	s.restoreMu.Lock()
+	defer s.restoreMu.Unlock()
+	if sess := s.lookupSession(id); sess != nil { // restored by a racing resume
+		if _, f := s.rotate(id, presented, next, false); f != nil {
+			return nil, f
+		}
+		return sess, nil
+	}
+	saved, f := s.rotate(id, presented, next, true)
+	if f != nil {
+		return nil, f
+	}
+	if saved == nil {
+		return nil, errResumeRejected
+	}
+	st, err := unmarshalState(saved)
+	if err != nil {
+		s.cfg.Logger.Error("reading saved session state", "session", id, "err", err)
+		return nil, errResumeRejected
+	}
+	sess, err := s.startSession(id, writeMax, &st)
+	if err != nil {
+		s.cfg.Logger.Error("restoring a session", "session", id, "err", err)
+		return nil, fail(protocol.CodeInternal, "the session could not be resumed")
+	}
+	s.cfg.Logger.Debug("session restored", "session", id)
+	return sess, nil
+}
+
+// rotate runs SessionStore.Rotate and turns its failure into the answer for
+// the client.
+func (s *Server) rotate(id string, presented, next []byte, claim bool) ([]byte, *fatal) {
+	ctx, cancel := s.storeContext()
+	defer cancel()
+	saved, err := s.cfg.Sessions.Rotate(ctx, id, presented, next, s.cfg.attachedTTL(), claim)
+	switch {
+	case errors.Is(err, ErrTokenMismatch):
+		return nil, errResumeRejected
+	case err != nil:
+		s.cfg.Logger.Error("rotating a session token", "session", id, "err", err)
+		return nil, fail(protocol.CodeInternal, "the session could not be resumed")
+	}
+	return saved, nil
+}
+
+// saveState stores a stopped session's state for the next server.
+func (s *Server) saveState(id string, st sessionState) {
+	b, err := st.marshal()
+	if err == nil {
+		ctx, cancel := s.storeContext()
+		err = s.cfg.Sessions.SaveState(ctx, id, b)
+		cancel()
+	}
+	if err != nil {
+		s.cfg.Logger.Warn("saving session state; the session cannot be resumed", "session", id, "err", err)
+	}
+}
+
+// confirmToken makes token, sent to c's client in a resumed reply, the
+// session's only token once the client has used the connection.
+func (s *Server) confirmToken(sess *session, c *conn, token []byte) {
+	if !sess.attachedTo(c) {
+		return
+	}
+	ctx, cancel := s.storeContext()
+	defer cancel()
+	if err := s.cfg.Sessions.Confirm(ctx, sess.id, token); err != nil {
+		s.cfg.Logger.Warn("confirming session token", "session", sess.id, "err", err)
+	}
 }
 
 func (s *Server) deleteToken(id string) {

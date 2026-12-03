@@ -52,7 +52,10 @@ clients ──TCP / WebSocket / UDP── core process
 - **Gateway** accepts client connections over TCP, WebSocket and UDP. Each
   session has a resume token, so a client that reconnects continues its session
   instead of starting over. Session resume is part of the protocol from the
-  start, because every planned restart relies on it.
+  start, because every planned restart relies on it. At shutdown the gateway
+  saves each session's message counters and unacknowledged messages to Redis
+  next to its token, and the next core restores the session when its client
+  resumes. A crash loses that state, and its clients start new sessions.
 - **Router** delivers client messages to rooms and room messages to clients.
   Rooms, games and players are always addressed by ID, never by in-memory
   reference.
@@ -101,7 +104,7 @@ asks for no ticks and reacts to messages and timers only.
 | Store | Holds | Survives a crash |
 |---|---|---|
 | Postgres | Important data: players, inventory, currency, match results, anything a game saves through the store API | Yes. A store write returns only after Postgres commits it |
-| Redis | Session and resume tokens, presence, the room directory, rate limits, caches | Mostly. It holds nothing that cannot be rebuilt or re-created |
+| Redis | Session and resume tokens, session state saved across a core restart, presence, the room directory, rate limits, caches | Mostly. It holds nothing that cannot be rebuilt or re-created |
 | Game memory | Live match state | No |
 
 Redis pub/sub or streams are also a candidate for the networked message bus

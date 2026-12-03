@@ -18,6 +18,25 @@ var (
 	errReplaced = errors.New("gateway: connection replaced by a resume")
 )
 
+// tooLargeError reports a session message larger than the client accepts.
+type tooLargeError struct {
+	size, limit int
+}
+
+func (e *tooLargeError) Error() string {
+	return fmt.Sprintf("a message for the client is %d bytes, over the %d it accepts", e.size, e.limit)
+}
+
+// heldTooLargeError reports a resume whose max_frame is smaller than a
+// message the session still has to replay.
+type heldTooLargeError struct {
+	size, limit int
+}
+
+func (e *heldTooLargeError) Error() string {
+	return fmt.Sprintf("a message waiting for replay is %d bytes, over max_frame %d", e.size, e.limit)
+}
+
 // sent is one session message waiting for the client's acknowledgement.
 type sent struct {
 	id      uint64
@@ -32,23 +51,36 @@ type session struct {
 	id  string
 	sub bus.Subscription
 
-	mu       sync.Mutex
-	writeMax int    // largest frame payload the client accepts
-	lastSent uint64 // ID of the last session message sent to the client
-	lastRecv uint64 // ID of the last session message received from it
-	unacked  []sent // sent messages the client has not acknowledged
-	conn     *conn  // the attached connection, or nil while detached
-	expiry   *time.Timer
-	ended    bool
+	mu        sync.Mutex
+	writeMax  int       // largest frame payload the client accepts
+	lastSent  uint64    // ID of the last session message sent to the client
+	lastRecv  uint64    // ID of the last session message received from it
+	unacked   []sent    // sent messages the client has not acknowledged
+	heldBytes int       // total payload size of unacked
+	conn      *conn     // the attached connection, or nil while detached
+	lastTouch time.Time // when the token's time to live was last reset
+	expiry    *time.Timer
+	ended     bool
 }
 
-// pump moves messages from the bus into the session until it ends.
+// pump moves messages from the bus into the session until it ends. A
+// message that cannot be sent becomes an error for the client, so a client
+// waiting on a reply hears about it.
 func (s *session) pump() {
 	for e := range s.sub.C() {
-		if err := s.send(e.Message); err != nil && !errors.Is(err, errSessionEnded) {
-			s.srv.cfg.Logger.Warn("dropping a message for a client",
-				"session", s.id, "from", e.From, "err", err)
+		err := s.send(e.Message)
+		if err == nil || errors.Is(err, errSessionEnded) {
+			continue
 		}
+		s.srv.cfg.Logger.Warn("dropping a message for a client",
+			"session", s.id, "from", e.From, "err", err)
+		body := protocol.ErrorBody{Code: protocol.CodeInternal, Text: "a message for this session was dropped"}
+		var tl *tooLargeError
+		if errors.As(err, &tl) {
+			body.Text = tl.Error()
+			body.Details = map[string]any{"size": uint64(tl.size)}
+		}
+		s.sendError(e.Message.ReplyTo, e.Message.Target, body)
 	}
 }
 
@@ -62,14 +94,15 @@ func (s *session) send(m protocol.Message) error {
 	}
 	m.ID = s.lastSent + 1
 	payload, err := m.Marshal()
-	if err == nil && len(payload) > s.writeMax {
-		err = fmt.Errorf("message is %d bytes, the client accepts %d", len(payload), s.writeMax)
-	}
 	if err != nil {
 		s.mu.Unlock()
 		return err
 	}
-	if len(s.unacked) >= s.srv.cfg.ReplayLimit {
+	if limit := min(s.writeMax, s.srv.cfg.ReplayBytes); len(payload) > limit {
+		s.mu.Unlock()
+		return &tooLargeError{size: len(payload), limit: limit}
+	}
+	if len(s.unacked) >= s.srv.cfg.ReplayLimit || s.heldBytes+len(payload) > s.srv.cfg.ReplayBytes {
 		s.mu.Unlock()
 		s.srv.cfg.Logger.Warn("session ends: replay buffer full", "session", s.id)
 		s.end("overflow")
@@ -77,6 +110,7 @@ func (s *session) send(m protocol.Message) error {
 	}
 	s.lastSent = m.ID
 	s.unacked = append(s.unacked, sent{id: m.ID, payload: payload})
+	s.heldBytes += len(payload)
 	c := s.conn
 	s.mu.Unlock()
 	if c != nil {
@@ -118,6 +152,25 @@ func (s *session) lastReceived() uint64 {
 	return s.lastRecv
 }
 
+// attachedTo reports whether c is the session's connection.
+func (s *session) attachedTo(c *conn) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.conn == c
+}
+
+// touchDue reports whether the token's time to live should be reset now,
+// at most once per heartbeat interval, and records the reset when it is.
+func (s *session) touchDue(now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if now.Sub(s.lastTouch) < s.srv.cfg.Heartbeat {
+		return false
+	}
+	s.lastTouch = now
+	return true
+}
+
 // ack drops the messages the client acknowledged with lastReceived.
 func (s *session) ack(lastReceived uint64) error {
 	s.mu.Lock()
@@ -131,6 +184,7 @@ func (s *session) ackLocked(lastReceived uint64) error {
 	}
 	n := 0
 	for n < len(s.unacked) && s.unacked[n].id <= lastReceived {
+		s.heldBytes -= len(s.unacked[n].payload)
 		n++
 	}
 	if n > 0 {
@@ -158,16 +212,11 @@ func (s *session) pendingFor(c *conn, after uint64) ([][]byte, uint64) {
 	return out, after
 }
 
-// checkResume reports whether a client that last received ID lastReceived
-// can resume: the session is live, and every message after lastReceived is
-// still held.
-func (s *session) checkResume(lastReceived uint64) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.checkResumeLocked(lastReceived)
-}
-
-func (s *session) checkResumeLocked(lastReceived uint64) error {
+// checkResumeLocked reports whether a client that last received ID
+// lastReceived and accepts frames up to writeMax bytes can resume: the
+// session is live, every message after lastReceived is still held, and
+// each of them fits the client's frame limit.
+func (s *session) checkResumeLocked(lastReceived uint64, writeMax int) error {
 	if s.ended {
 		return errSessionEnded
 	}
@@ -181,16 +230,22 @@ func (s *session) checkResumeLocked(lastReceived uint64) error {
 	if lastReceived+1 < firstHeld {
 		return fmt.Errorf("messages after %d are no longer held", lastReceived)
 	}
+	for _, m := range s.unacked {
+		if m.id > lastReceived && len(m.payload) > writeMax {
+			return &heldTooLargeError{size: len(m.payload), limit: writeMax}
+		}
+	}
 	return nil
 }
 
 // attach makes c the session's connection. lastReceived is the client's
 // acknowledgement and writeMax its frame limit. It returns the connection
-// c replaces, if any, and the server's last received ID.
+// c replaces, if any, and the server's last received ID. It changes
+// nothing when the session cannot be resumed this way.
 func (s *session) attach(c *conn, lastReceived uint64, writeMax int) (*conn, uint64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.checkResumeLocked(lastReceived); err != nil {
+	if err := s.checkResumeLocked(lastReceived, writeMax); err != nil {
 		return nil, 0, err
 	}
 	if err := s.ackLocked(lastReceived); err != nil {
@@ -203,6 +258,7 @@ func (s *session) attach(c *conn, lastReceived uint64, writeMax int) (*conn, uin
 	old := s.conn
 	s.conn = c
 	s.writeMax = writeMax
+	s.lastTouch = time.Now() // the handshake has just set the token's time to live
 	return old, s.lastRecv, nil
 }
 
@@ -215,16 +271,21 @@ func (s *session) detach(c *conn) {
 		return
 	}
 	s.conn = nil
-	window := s.srv.cfg.ResumeWindow
-	s.expiry = time.AfterFunc(window, s.expire)
+	s.startExpiryLocked()
 	s.mu.Unlock()
-	s.srv.touchToken(s.id, window)
+	s.srv.touchToken(s.id, s.srv.cfg.ResumeWindow)
+}
+
+// startExpiryLocked ends the session when the resume window closes
+// before a client attaches.
+func (s *session) startExpiryLocked() {
+	s.expiry = time.AfterFunc(s.srv.cfg.ResumeWindow, s.expire)
 }
 
 // expire ends the session when its resume window closes while detached.
 func (s *session) expire() {
 	if !s.srv.enter() {
-		return // shutting down; the token expires in Redis on its own
+		return // shutting down; the session is saved instead
 	}
 	defer s.srv.wg.Done()
 	s.mu.Lock()
@@ -270,17 +331,41 @@ func (s *session) endFrom(from *conn, reason string) {
 	c.closeWith(payload)
 }
 
-// stop ends the session's in-memory state at shutdown and leaves its token
-// in Redis to expire.
+// stop ends the session's in-memory state at shutdown and saves it next to
+// its token, so a client can resume it on the next server until the token
+// expires.
 func (s *session) stop() {
 	s.mu.Lock()
+	if s.ended {
+		s.mu.Unlock()
+		return
+	}
 	s.ended = true
 	s.conn = nil
 	if s.expiry != nil {
 		s.expiry.Stop()
 	}
+	st := sessionState{lastSent: s.lastSent, lastRecv: s.lastRecv, held: make([][]byte, len(s.unacked))}
+	for i, m := range s.unacked {
+		st.held[i] = m.payload
+	}
 	s.mu.Unlock()
 	s.release(false)
+	s.srv.saveState(s.id, st)
+}
+
+// restoreState loads state saved by a stopped session into s, which is new
+// and detached.
+func (s *session) restoreState(st sessionState) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lastSent = st.lastSent
+	s.lastRecv = st.lastRecv
+	first := st.lastSent - uint64(len(st.held)) + 1
+	for i, p := range st.held {
+		s.unacked = append(s.unacked, sent{id: first + uint64(i), payload: p})
+		s.heldBytes += len(p)
+	}
 }
 
 // release frees what the session holds outside itself.

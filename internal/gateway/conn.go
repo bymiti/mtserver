@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"time"
 
 	"github.com/goforgames/gopherserver/internal/protocol"
 	"github.com/goforgames/gopherserver/internal/transport"
@@ -24,6 +25,10 @@ type conn struct {
 	control [][]byte // control payloads waiting for the writer
 	final   []byte   // payload to write last before closing, if closing
 	closing bool
+
+	// unconfirmed is the token sent in a resumed reply, until the client's
+	// first message shows it arrived. Only the reader uses it.
+	unconfirmed []byte
 
 	wakeC      chan struct{}
 	writerDone chan struct{}
@@ -244,6 +249,13 @@ func (c *conn) readLoop(sess *session) *fatal {
 			}
 			return nil // dropped, timed out or closed by the server
 		}
+		if c.unconfirmed != nil {
+			c.srv.confirmToken(sess, c, c.unconfirmed)
+			c.unconfirmed = nil
+		}
+		if sess.touchDue(time.Now()) {
+			c.srv.touchToken(sess.id, c.srv.cfg.attachedTTL())
+		}
 		done, f := c.handle(sess, m)
 		if f != nil || done {
 			return f
@@ -267,7 +279,6 @@ func (c *conn) handle(sess *session, m protocol.Message) (done bool, f *fatal) {
 			pong := protocol.Heartbeat{LastReceived: sess.lastReceived()}.Pong()
 			payload, _ := pong.Marshal()
 			c.queueControl(payload)
-			c.srv.touchToken(sess.id, c.srv.cfg.attachedTTL())
 		}
 		return false, nil
 	case protocol.KindBye:

@@ -18,9 +18,17 @@ const DefaultKeyPrefix = "gopherserver:session:"
 // different token.
 var ErrTokenMismatch = errors.New("gateway: session token does not match")
 
-// SessionStore keeps each session's current resume token in Redis, with a
-// time to live, so a dropped session can be resumed until it expires. It
-// stores only a SHA-256 digest of the token, never the token itself.
+// SessionStore keeps each session's resume tokens in Redis, with a time to
+// live, so a dropped session can be resumed until it expires. It stores
+// only SHA-256 digests of tokens, never the tokens themselves. A session
+// stopped at shutdown also leaves its saved state there, for the next
+// server to restore.
+//
+// Each session is a hash with these fields:
+//   - token: the digest of the token the client last used or confirmed
+//   - pending: the digest of the token sent in the last resumed reply,
+//     until the client confirms it got that reply
+//   - state: the saved session state, while no server holds the session
 type SessionStore struct {
 	rdb    redis.UniversalClient
 	prefix string
@@ -42,37 +50,110 @@ func digest(token []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
+var createScript = redis.NewScript(`
+if redis.call("EXISTS", KEYS[1]) == 1 then
+  return 0
+end
+redis.call("HSET", KEYS[1], "token", ARGV[1])
+redis.call("PEXPIRE", KEYS[1], ARGV[2])
+return 1
+`)
+
 // Create records a new session with its first token. It fails if the
 // session ID is already taken.
 func (s *SessionStore) Create(ctx context.Context, id string, token []byte, ttl time.Duration) error {
-	err := s.rdb.SetArgs(ctx, s.key(id), digest(token), redis.SetArgs{Mode: "NX", TTL: ttl}).Err()
-	if errors.Is(err, redis.Nil) {
+	ok, err := createScript.Run(ctx, s.rdb, []string{s.key(id)}, digest(token), ttl.Milliseconds()).Int()
+	if err != nil {
+		return err
+	}
+	if ok != 1 {
 		return fmt.Errorf("gateway: session %q already exists", id)
 	}
-	return err
+	return nil
 }
 
-// rotateScript replaces the token digest only when the old one matches, so
-// each token works once even when two resumes race.
+// rotateScript accepts the session's current token or its pending one,
+// makes the presented token current and the new one pending. A token the
+// client may not have received never replaces the one it holds. When
+// claiming, it also takes the saved state out of the hash, so only one
+// server restores it.
 var rotateScript = redis.NewScript(`
-if redis.call("GET", KEYS[1]) == ARGV[1] then
-  redis.call("SET", KEYS[1], ARGV[2], "PX", ARGV[3])
+local current = redis.call("HGET", KEYS[1], "token")
+if not current then
+  return false
+end
+if ARGV[1] ~= current and ARGV[1] ~= redis.call("HGET", KEYS[1], "pending") then
+  return false
+end
+redis.call("HSET", KEYS[1], "token", ARGV[1], "pending", ARGV[2])
+redis.call("PEXPIRE", KEYS[1], ARGV[3])
+if ARGV[4] ~= "1" then
+  return ""
+end
+local state = redis.call("HGET", KEYS[1], "state")
+if not state then
+  return ""
+end
+redis.call("HDEL", KEYS[1], "state")
+return state
+`)
+
+// Rotate checks the token presented against the session and makes next
+// its pending token, resetting its time to live. presented may be the
+// current token or the pending one. It keeps working until Confirm, so a
+// client that never got next can try again with it. Rotate fails with
+// ErrTokenMismatch when presented is neither.
+//
+// With claim set it also removes and returns the session's saved state,
+// which is nil when there is none.
+func (s *SessionStore) Rotate(ctx context.Context, id string, presented, next []byte, ttl time.Duration, claim bool) ([]byte, error) {
+	flag := "0"
+	if claim {
+		flag = "1"
+	}
+	state, err := rotateScript.Run(ctx, s.rdb, []string{s.key(id)},
+		digest(presented), digest(next), ttl.Milliseconds(), flag).Text()
+	if errors.Is(err, redis.Nil) {
+		return nil, ErrTokenMismatch
+	}
+	if err != nil {
+		return nil, err
+	}
+	if state == "" {
+		return nil, nil
+	}
+	return []byte(state), nil
+}
+
+var confirmScript = redis.NewScript(`
+if redis.call("HGET", KEYS[1], "pending") == ARGV[1] then
+  redis.call("HSET", KEYS[1], "token", ARGV[1])
+  redis.call("HDEL", KEYS[1], "pending")
   return 1
 end
 return 0
 `)
 
-// Rotate replaces the session's token old with next and resets its time to
-// live. It fails with ErrTokenMismatch when old is not the current token.
-func (s *SessionStore) Rotate(ctx context.Context, id string, old, next []byte, ttl time.Duration) error {
-	ok, err := rotateScript.Run(ctx, s.rdb, []string{s.key(id)}, digest(old), digest(next), ttl.Milliseconds()).Int()
-	if err != nil {
-		return err
-	}
-	if ok != 1 {
-		return ErrTokenMismatch
-	}
-	return nil
+// Confirm makes the pending token the session's only token once the client
+// has shown it got it; the token it replaces stops working. It does nothing
+// when token is no longer the pending one.
+func (s *SessionStore) Confirm(ctx context.Context, id string, token []byte) error {
+	return confirmScript.Run(ctx, s.rdb, []string{s.key(id)}, digest(token)).Err()
+}
+
+var saveScript = redis.NewScript(`
+if redis.call("EXISTS", KEYS[1]) == 0 then
+  return 0
+end
+redis.call("HSET", KEYS[1], "state", ARGV[1])
+return 1
+`)
+
+// SaveState stores the state of a session that no server holds any more,
+// for the next one to restore. It keeps the session's time to live, and
+// does nothing when the session has already expired.
+func (s *SessionStore) SaveState(ctx context.Context, id string, state []byte) error {
+	return saveScript.Run(ctx, s.rdb, []string{s.key(id)}, state).Err()
 }
 
 // Touch resets the session's time to live. A session that no longer exists

@@ -170,6 +170,13 @@ func (c *Client) Resume(ctx context.Context) (protocol.Resumed, error) {
 	return c.ResumeWith(ctx, c.welcome.Token)
 }
 
+// ResumeOn resumes the session through dial, such as another server that
+// took over, and keeps using dial for later resumes.
+func (c *Client) ResumeOn(ctx context.Context, dial Dial) (protocol.Resumed, error) {
+	c.dial = dial
+	return c.Resume(ctx)
+}
+
 // ResumeWith resumes with the given token instead of the current one.
 func (c *Client) ResumeWith(ctx context.Context, token []byte) (protocol.Resumed, error) {
 	msg, err := protocol.Resume{

@@ -127,8 +127,9 @@ A value starts with a one-byte tag:
   beyond its own bytes, whatever the frame size.
 - **Counts and lengths** never exceed the bytes left in the input; every array
   element and map entry takes at least one byte. A decoder charges each count
-  against the value limit as soon as it reads it, before it reserves memory,
-  so a forged count fails at once.
+  against the value limit as soon as it reads it, before it reserves memory:
+  a count past the limit fails at once, and the room reserved for counts
+  within it, forged or not, stays within the same fixed bound.
 
 ### Examples
 

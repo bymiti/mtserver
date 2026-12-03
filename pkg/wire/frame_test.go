@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"math/rand/v2"
 	"testing"
 )
 
@@ -168,8 +169,8 @@ func TestFrameRejectsMalformed(t *testing.T) {
 	}
 }
 
-// A tiny compressed frame may expand to the whole frame limit of dense
-// values; decoding them still stays within the fixed value budget.
+// A tiny compressed frame may expand to a whole frame of dense values. The
+// count past the value limit is rejected before anything is reserved.
 func TestCompressedDenseFrameAllocationIsBounded(t *testing.T) {
 	payload := container(TagArray, (MaxFrameLimit-8)/2, []byte{TagMap, 0})
 	frame := AppendFrame(nil, deflateRaw(t, payload), FlagDeflate)
@@ -215,7 +216,11 @@ func TestReaderGrowsWithReceivedBytes(t *testing.T) {
 func TestWriterReleasesLargeBuffers(t *testing.T) {
 	fw := NewFrameWriter(io.Discard, MaxFrameLimit)
 	fw.SetCompressThreshold(1)
-	if err := fw.WriteFrame(bytes.Repeat([]byte("ab"), 4*keepBuffer)); err != nil {
+	// Random bytes do not compress, so both scratch buffers grow past the
+	// threshold.
+	big := make([]byte, 4*keepBuffer)
+	_, _ = rand.NewChaCha8([32]byte{1}).Read(big)
+	if err := fw.WriteFrame(big); err != nil {
 		t.Fatal(err)
 	}
 	if cap(fw.buf) > keepBuffer || fw.zbuf.Cap() > keepBuffer {

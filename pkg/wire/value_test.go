@@ -343,6 +343,9 @@ func TestDenseInputAllocationIsBounded(t *testing.T) {
 		{"one-entry maps", container(TagArray, MaxValues/2-1, []byte{TagMap, 1, 0, TagNull})},
 		{"map of nulls", container(TagMap, MaxValues-1, []byte{TagNull})},
 		{"over the limit", container(TagArray, 1<<20, []byte{TagMap, 0})},
+		// Counts inside the limit that the input cannot back.
+		{"forged array count", append(AppendUvarint([]byte{TagArray}, MaxValues-1), bytes.Repeat([]byte{0xff}, MaxValues)...)},
+		{"forged map count", append(AppendUvarint([]byte{TagMap}, MaxValues-1), bytes.Repeat([]byte{0xff}, MaxValues)...)},
 	}
 	for _, s := range shapes {
 		got := allocated(func() { _, _ = Unmarshal(s.b) })

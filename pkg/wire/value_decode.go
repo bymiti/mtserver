@@ -92,9 +92,9 @@ func (d *decoder) value(b []byte, depth int) (any, int, error) {
 
 // count reads an element count, checks it against the bytes left (every
 // element takes at least one byte) and charges it to the value budget before
-// anything is allocated. Forged counts therefore fail at once, and a
+// anything is allocated. A count past the budget fails at once, and a
 // container can reserve room for exactly its count: all reservations of one
-// decode together stay within MaxValues slots.
+// decode, forged counts included, together stay within MaxValues elements.
 func (d *decoder) count(b []byte) (int, int, error) {
 	c, n, err := ReadUvarint(b)
 	if err != nil {

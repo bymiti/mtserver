@@ -8,6 +8,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tetratelabs/wazero"
+
 	"github.com/goforgames/gopherserver/internal/bus"
 	"github.com/goforgames/gopherserver/internal/registry"
 	"github.com/goforgames/gopherserver/internal/router"
@@ -82,6 +84,10 @@ type Config struct {
 	// Store answers the store calls of WASM games; nil means they get
 	// an internal error.
 	Store StoreAPI
+	// WASMCache, when set, keeps the machine code of compiled WASM
+	// modules, so a module compiled before, by this or another runtime
+	// sharing the cache, is not compiled again. The caller closes it.
+	WASMCache wazero.CompilationCache
 	// SessionLive, when set, reports whether a client session is still
 	// live. A player joins a room only while its session is, so a session
 	// that ends while its join waits does not stay in the room. It must
@@ -175,7 +181,7 @@ func New(cfg Config, specs []Spec) (*Runtime, error) {
 		}
 		ids[s.ID], names[s.Name] = true, true
 		if s.isWASM() && rt.wasm == nil {
-			if rt.wasm, err = newWASMEngine(context.Background()); err != nil {
+			if rt.wasm, err = newWASMEngine(context.Background(), cfg.WASMCache); err != nil {
 				rt.closeGames()
 				return nil, err
 			}

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tetratelabs/wazero"
 	"go.uber.org/goleak"
 
 	"github.com/goforgames/gopherserver/internal/bus"
@@ -41,8 +42,25 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
-	goleak.VerifyTestMain(m, goleak.Cleanup(func(int) { removeProbeWASM() }))
+	dir, err := os.MkdirTemp("", "gswasmcache")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if testWASMCache, err = wazero.NewCompilationCacheWithDir(dir); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	goleak.VerifyTestMain(m, goleak.Cleanup(func(int) {
+		_ = testWASMCache.Close(context.Background())
+		_ = os.RemoveAll(dir)
+		removeProbeWASM()
+	}))
 }
+
+// testWASMCache is shared by the tests' runtimes, so each WASM module is
+// compiled once per test binary rather than once per runtime.
+var testWASMCache wazero.CompilationCache
 
 // testEnv is a running runtime on an in-process bus.
 type testEnv struct {
@@ -91,6 +109,7 @@ func startRuntimeWith(t *testing.T, configure func(*Config), specs ...Spec) *tes
 		RestartDelay:    50 * time.Millisecond,
 		MaxRestartDelay: 200 * time.Millisecond,
 		StopTimeout:     2 * time.Second,
+		WASMCache:       testWASMCache,
 	}
 	if configure != nil {
 		configure(&cfg)

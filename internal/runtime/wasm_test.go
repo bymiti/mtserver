@@ -198,7 +198,8 @@ func TestWASMBadModule(t *testing.T) {
 	if err := os.WriteFile(junk, []byte("not a module"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	e := startRuntime(t,
+	logs := &lockedBuffer{}
+	e := startRuntimeWith(t, func(c *Config) { c.Logger = slog.New(slog.NewTextHandler(logs, nil)) },
 		Spec{ID: 1, Name: "junk", WASM: junk},
 		Spec{ID: 2, Name: "missing", WASM: filepath.Join(dir, "missing.wasm")},
 		wasmSpec(probeWASM(t), 3, "probe", 0),
@@ -206,7 +207,11 @@ func TestWASMBadModule(t *testing.T) {
 		Spec{ID: 4, Name: "expected", WASM: probeWASM(t), Env: []string{envTestGame + "=impostor"}})
 	ada := e.player(t, "ada")
 	ada.createRoom(3, nil) // the good module is up
-	time.Sleep(100 * time.Millisecond)
+	for _, name := range []string{"junk", "missing", "expected"} {
+		eventually(t, name+" to fail to load", func() bool {
+			return strings.Contains(logs.String(), `msg="WASM module did not load" game=`+name+" ")
+		})
+	}
 	for _, game := range []uint64{1, 2, 4} {
 		wantError(t, ada.request(bus.Game(game), contract.ClientCreateRoom, nil), protocol.CodeInternal)
 	}
@@ -282,4 +287,23 @@ func TestWASMStore(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(got, value) {
 		t.Fatalf("stored %v, %v; want %v", got, err, value)
 	}
+}
+
+// lockedBuffer is a log destination the test reads while the runtime
+// writes to it.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }

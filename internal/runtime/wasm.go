@@ -44,10 +44,16 @@ type wasmEngine struct {
 	r wazero.Runtime
 }
 
-func newWASMEngine(ctx context.Context) (*wasmEngine, error) {
-	r := wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfig().
+// newWASMEngine starts the engine, compiling through cache when it is not
+// nil.
+func newWASMEngine(ctx context.Context, cache wazero.CompilationCache) (*wasmEngine, error) {
+	cfg := wazero.NewRuntimeConfig().
 		WithCloseOnContextDone(true).
-		WithMemoryLimitPages(wasmMaxPages))
+		WithMemoryLimitPages(wasmMaxPages)
+	if cache != nil {
+		cfg = cfg.WithCompilationCache(cache)
+	}
+	r := wazero.NewRuntimeWithConfig(ctx, cfg)
 	if _, err := wasi_snapshot_preview1.Instantiate(ctx, r); err != nil {
 		_ = r.Close(ctx)
 		return nil, fmt.Errorf("runtime: WASI: %w", err)

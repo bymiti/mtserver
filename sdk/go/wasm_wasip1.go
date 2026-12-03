@@ -50,6 +50,11 @@ func Register(game Game) {
 	module.logger = slog.Default()
 }
 
+// The server calls gopherEvent through its export, which the unused
+// linter does not count as a use; this reference lets the lint of WASM
+// builds see the code the export reaches.
+var _ = gopherEvent
+
 // gopherEvent handles one event from the server, of size bytes, which the
 // server copies in through recv.
 //

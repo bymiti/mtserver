@@ -34,13 +34,6 @@ type roomEvents struct {
 	reply   func(m protocol.Message, body any, err error)
 }
 
-// lost tells the handler that the room is gone with its connection.
-func (re *roomEvents) lost() {
-	if re.handler != nil {
-		re.handler.Closing(contract.ReasonGameLost)
-	}
-}
-
 // handle runs one event and reports whether the room has closed.
 func (re *roomEvents) handle(m protocol.Message) (closed bool) {
 	a := contract.ReadArgs(m.Body)

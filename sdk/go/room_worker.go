@@ -6,6 +6,7 @@ import (
 	"context"
 	"sync"
 
+	"github.com/goforgames/gopherserver/internal/contract"
 	"github.com/goforgames/gopherserver/internal/protocol"
 )
 
@@ -110,4 +111,11 @@ func (w *roomWorker) handle(job any) bool {
 		return true
 	}
 	return w.ev.handle(m)
+}
+
+// lost tells the handler that the room is gone with its connection.
+func (re *roomEvents) lost() {
+	if re.handler != nil {
+		re.handler.Closing(contract.ReasonGameLost)
+	}
 }

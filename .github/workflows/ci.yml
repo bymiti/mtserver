@@ -49,6 +49,14 @@ jobs:
         uses: golangci/golangci-lint-action@v9
         with:
           version: latest
+      - name: Lint WASM builds
+        uses: golangci/golangci-lint-action@v9
+        env:
+          GOOS: wasip1
+          GOARCH: wasm
+        with:
+          version: latest
+          args: ./sdk/... ./examples/... ./internal/runtime/testdata/probewasm
       - name: Vulnerabilities
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
       - name: Test

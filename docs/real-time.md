@@ -98,9 +98,9 @@ development compose stack. The core was built with Go 1.27 and the default
 - **WASM against process.** For the same rooms, the WASM game cost 1.4 to
   1.9 times the CPU per room tick of the game process, and its tick
   handling took 13 to 25 times as long. That still left most of the 50 ms
-  tick free:
-  a room of 20 players took 0.3 ms per tick at the median, and the single
-  room of 200 players 1.7 ms, with rare ticks up to 6 ms.
+  tick free: a room of 20 players took 0.3 ms per tick at the median, and
+  the single room of 200 players 1.5 ms at the median and 1.7 ms on
+  average, with rare ticks up to 6 ms.
 - **Rooms of 200.** The state of 200 players, about 3 KB, does not fit a
   datagram, so it went over TCP; the CPU per room tick there is for one
   room serving 200 players.

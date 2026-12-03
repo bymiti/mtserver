@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/goforgames/gopherserver/examples/arena/load"
+	"github.com/goforgames/gopherserver/internal/testclient"
 )
 
 // The arena example as a game process and as a WASM module.
@@ -103,8 +105,9 @@ func TestArenaUnderLoad(t *testing.T) {
 					Addr: addrs.tcp, Game: game, Players: 40, RoomSize: 20,
 					Duration: 2 * time.Second, InputRate: 20,
 				})
-				// A spawned game takes a moment to come up.
-				if err == nil || time.Now().After(deadline) {
+				// A spawned game takes a moment to come up; anything else fails.
+				var se *testclient.ServerError
+				if !errors.As(err, &se) || se.Text != "the game is not running" || time.Now().After(deadline) {
 					break
 				}
 				time.Sleep(200 * time.Millisecond)

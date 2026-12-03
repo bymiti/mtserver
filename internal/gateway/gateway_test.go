@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -512,13 +513,21 @@ func TestLargeFrames(t *testing.T) {
 
 // TestSessionEndedHook checks that the hook hears of sessions that end for
 // good, by bye or by expiry, but not of a drop inside the resume window or
-// of a session saved at shutdown.
+// of a session saved at shutdown, and that a session is no longer live by
+// the time the hook hears of it.
 func TestSessionEndedHook(t *testing.T) {
 	ended := make(chan string, 4)
+	var srv atomic.Pointer[Server]
 	e := newEnv(t, func(c *Config) {
 		c.ResumeWindow = 300 * time.Millisecond
-		c.SessionEnded = func(id string) { ended <- id }
+		c.SessionEnded = func(id string) {
+			if srv.Load().SessionLive(id) {
+				t.Errorf("session %q is still live as its end is reported", id)
+			}
+			ended <- id
+		}
 	})
+	srv.Store(e.srv)
 	ctx := testContext(t)
 	wantEnded := func(id string) {
 		t.Helper()
@@ -533,6 +542,9 @@ func TestSessionEndedHook(t *testing.T) {
 	}
 
 	byeClient := connect(t, testclient.TCP(e.tcp))
+	if !e.srv.SessionLive(byeClient.Session()) {
+		t.Fatal("a connected session is not live")
+	}
 	if err := byeClient.Bye(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -545,6 +557,9 @@ func TestSessionEndedHook(t *testing.T) {
 	case id := <-ended:
 		t.Fatalf("session %q ended while still resumable", id)
 	case <-time.After(100 * time.Millisecond):
+	}
+	if !e.srv.SessionLive(dropped.Session()) {
+		t.Fatal("a dropped session is not live while it may resume")
 	}
 	wantEnded(dropped.Session())
 

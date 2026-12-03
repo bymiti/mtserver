@@ -1,0 +1,136 @@
+# Architecture
+
+> Status: design. Nothing here is implemented yet.
+
+gopherserver is a multiplayer game server written in Go. Games plug in and out
+at runtime, written in any language, and the server is updated without
+dropping players.
+
+## Goals
+
+- **Planned updates cost no downtime.** A new server or game version goes live
+  while players stay connected.
+- **A crash never loses important data.** Player data, inventory, currency and
+  match results are on disk before the game is told they are saved.
+  Short-lived match state (positions, the current tick) may be lost in a crash.
+- **Games plug in and out at runtime**, in any language.
+- **Single node first, built to spread out later.** Every part talks through
+  messages and addresses others by ID, so it can move to another machine
+  without changing game code.
+- **Turn-based and real-time games** both work.
+
+## Non-goals
+
+- Surviving a machine crash or reboot with no interruption. That needs more
+  than one node, which comes later.
+- Moving a running room between game versions. Running rooms stay on their old
+  version until they end (see [Updating a game](#updating-a-game)); the design
+  leaves room to add migration later.
+
+## Overview
+
+```
+clients ──TCP / WebSocket / UDP── core process
+                                    ├─ gateway: connections, sessions, resume
+                                    ├─ router: messages to rooms by ID
+                                    ├─ room registry: rooms, versions, placement
+                                    └─ store API: Postgres and Redis
+                                          │
+                                  internal message bus
+                                          │
+                     ┌────────────────────┴────────────────────┐
+              game process (any language)               WASM host (wazero)
+              many rooms per process                    one instance per room
+```
+
+## Core process
+
+- **Gateway** accepts client connections over TCP, WebSocket and UDP. Each
+  session has a resume token, so a client that reconnects continues its session
+  instead of starting over. Session resume is part of the protocol from the
+  start, because every planned restart relies on it.
+- **Router** delivers client messages to rooms and room messages to clients.
+  Rooms, games and players are always addressed by ID, never by in-memory
+  reference.
+- **Room registry** knows which rooms exist, which game and game version runs
+  each one, and where it runs.
+- **Store API** is the only way a game saves data (see [Data](#data)).
+
+## Internal message bus
+
+Every part talks to the others through one bus interface. The single-node build
+uses an in-process implementation. A networked implementation can replace it
+later, and game code does not change.
+
+## Games
+
+A game is a module that receives events and calls host functions. Both runtimes
+share one contract:
+
+- **Events in:** player joined or left, player message, tick, timer, room
+  created or closing.
+- **Host calls out:** send, broadcast, store read and write, set timer, log,
+  close room.
+- **Encoding:** messages use gopherserver's own binary encoding, so an SDK for
+  any language is a thin layer over it.
+
+### Runtimes
+
+| | Game process | WASM module |
+|---|---|---|
+| Runs as | Its own OS process, talking to the core over a Unix socket | A sandboxed instance inside the core, run by [wazero](https://wazero.io) (pure Go, no cgo) |
+| Rooms | Many rooms per process | One instance per room |
+| Language | Any | Any language that compiles to WASM (TinyGo, Rust, AssemblyScript, ...) |
+| Best for | Heavy games, languages without WASM support, native libraries | Small games, fast start, strong sandboxing |
+| Crash effect | Only that game's rooms | Only that room |
+
+### Ticks
+
+The host drives time. A real-time game asks for a tick rate and gets one tick
+event per room per tick, with that tick's player messages batched into it, so a
+game process gets one call per tick, not one per message. A turn-based game
+asks for no ticks and reacts to messages and timers only.
+
+## Data
+
+| Store | Holds | Survives a crash |
+|---|---|---|
+| Postgres | Important data: players, inventory, currency, match results, anything a game saves through the store API | Yes. A store write returns only after Postgres commits it |
+| Redis | Session and resume tokens, presence, the room directory, rate limits, caches | Mostly. It holds nothing that cannot be rebuilt or re-created |
+| Game memory | Live match state | No |
+
+Redis pub/sub or streams are also a candidate for the networked message bus
+later.
+
+## Updates
+
+### Updating a game
+
+1. Load the new version next to the old one.
+2. New rooms start on the new version.
+3. Running rooms stay on the old version until they end.
+4. When no room uses the old version, unload it.
+
+Each game module declares a state version. That leaves room to add migration
+later: an old version exports its room state, and a new version imports it.
+
+### Updating the core
+
+1. A supervisor starts the new core.
+2. The old core hands its listening sockets to the new one, so no connection
+   attempt is refused.
+3. Game processes run outside the core and keep running; the new core
+   reconnects to them over their Unix sockets.
+4. Clients connected to the old core reconnect and resume their sessions with
+   their tokens.
+
+WASM rooms live inside the core, so a core update ends them unless they are
+drained first. Games that need long-lived rooms through core updates should run
+as game processes.
+
+## What this design does not cover yet
+
+- Clustering: membership, room placement across nodes, failure detection.
+  Planned with two backends, a built-in one and Kubernetes.
+- Moving running rooms between versions or nodes.
+- The admin API and tooling.

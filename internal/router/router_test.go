@@ -90,3 +90,34 @@ func TestNotFound(t *testing.T) {
 		t.Error("ToClient accepted a session as the source")
 	}
 }
+
+// TestServerTarget routes a message with no target to the server's address
+// and one from the server to a client with no target.
+func TestServerTarget(t *testing.T) {
+	b := bus.NewLocal()
+	r := New(b)
+	srv, err := b.Subscribe(bus.Server, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	sess, err := b.Subscribe(bus.Session("s"), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+
+	m := protocol.Message{Kind: protocol.KindRequest, ID: 3, Name: "user.message"}
+	if err := r.FromClient(t.Context(), "s", m); err != nil {
+		t.Fatal(err)
+	}
+	if e := <-srv.C(); e.From != bus.Session("s") || e.To != bus.Server || e.Message.ID != 3 {
+		t.Fatalf("server got %+v", e)
+	}
+	if err := r.ToClient(t.Context(), bus.Server, "s", protocol.Message{Kind: protocol.KindMessage, Name: "n"}); err != nil {
+		t.Fatal(err)
+	}
+	if e := <-sess.C(); e.Message.Target != (protocol.Target{}) || e.From != bus.Server {
+		t.Fatalf("client got %+v", e)
+	}
+}

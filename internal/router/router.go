@@ -23,10 +23,12 @@ func New(b bus.Bus) *Router {
 	return &Router{bus: b}
 }
 
-// TargetAddress returns the bus address of a room or game target. A target
-// of type none names the server itself and has no bus address.
+// TargetAddress returns the bus address of a target: a room, a game, or
+// the server itself for a target of type none.
 func TargetAddress(t protocol.Target) (bus.Address, bool) {
 	switch {
+	case t.Type == protocol.TargetNone:
+		return bus.Server, true
 	case t.ID == 0:
 		return "", false
 	case t.Type == protocol.TargetRoom:
@@ -37,8 +39,12 @@ func TargetAddress(t protocol.Target) (bus.Address, bool) {
 	return "", false
 }
 
-// AddressTarget returns the protocol target for a room or game address.
+// AddressTarget returns the protocol target for a room, game or server
+// address.
 func AddressTarget(a bus.Address) (protocol.Target, bool) {
+	if a == bus.Server {
+		return protocol.Target{}, true
+	}
 	if id, ok := a.RoomID(); ok {
 		return protocol.Target{Type: protocol.TargetRoom, ID: id}, true
 	}
@@ -48,13 +54,13 @@ func AddressTarget(a bus.Address) (protocol.Target, bool) {
 	return protocol.Target{}, false
 }
 
-// FromClient delivers a session message from a client to the room or game
-// its target names. It fails with ErrNotFound when the target names the
-// server itself or nothing answers for it.
+// FromClient delivers a session message from a client to the room, game
+// or server its target names. It fails with ErrNotFound when nothing
+// answers for it.
 func (r *Router) FromClient(ctx context.Context, sessionID string, m protocol.Message) error {
 	to, ok := TargetAddress(m.Target)
 	if !ok {
-		return fmt.Errorf("%w: the server itself", ErrNotFound)
+		return fmt.Errorf("%w: target %+v", ErrNotFound, m.Target)
 	}
 	err := r.bus.Publish(ctx, bus.Envelope{From: bus.Session(sessionID), To: to, Message: m})
 	if errors.Is(err, bus.ErrNoRoute) {
@@ -63,14 +69,15 @@ func (r *Router) FromClient(ctx context.Context, sessionID string, m protocol.Me
 	return err
 }
 
-// ToClient delivers m from the room or game at from to a client session.
+// ToClient delivers m from the room, game or server at from to a client
+// session.
 // The message's target becomes its source, as the protocol defines for
 // messages to a client, and its ID is left for the gateway to assign. It
 // fails with ErrNotFound when the session is gone.
 func (r *Router) ToClient(ctx context.Context, from bus.Address, sessionID string, m protocol.Message) error {
 	src, ok := AddressTarget(from)
 	if !ok {
-		return fmt.Errorf("router: %q is not a room or game", from)
+		return fmt.Errorf("router: %q is not a room, game or the server", from)
 	}
 	m.Target = src
 	m.ID = 0

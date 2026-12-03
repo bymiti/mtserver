@@ -9,8 +9,8 @@ import (
 	"github.com/goforgames/gopherserver/internal/protocol"
 )
 
-// Address names one receiver on the bus: a room, a game or a client
-// session. Its text form, such as "room/42", is what a networked bus would
+// Address names one receiver on the bus: a room, a game, a client session
+// or the server itself. Its text form, such as "room/42", is what a networked bus would
 // carry.
 type Address string
 
@@ -26,6 +26,10 @@ func Room(id uint64) Address { return Address(kindRoom + "/" + strconv.FormatUin
 
 // Game returns the address of the game with the given ID.
 func Game(id uint64) Address { return Address(kindGame + "/" + strconv.FormatUint(id, 10)) }
+
+// Server is the address of the server itself, which answers the requests
+// clients send with no room or game target.
+const Server Address = "server"
 
 // Session returns the address of the client session with the given ID. A
 // player is reached through the session it is connected with.

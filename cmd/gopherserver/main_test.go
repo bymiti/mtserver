@@ -31,6 +31,9 @@ func TestLoadConfig(t *testing.T) {
 	if cfg.postgresURL != "postgres://pg" || cfg.redisURL != "redis://rd" {
 		t.Fatalf("loadConfig returned %+v", cfg)
 	}
+	if cfg.tcpAddr != defaultTCPAddr || cfg.wsAddr != defaultWSAddr {
+		t.Fatalf("default listen addresses: %+v", cfg)
+	}
 }
 
 func TestLoadConfigReportsAllMissing(t *testing.T) {
@@ -61,6 +64,8 @@ func TestRunStopsOnCancel(t *testing.T) {
 		done <- run(ctx, envMap(map[string]string{
 			envPostgresURL: pgURL,
 			envRedisURL:    redisURL,
+			envTCPAddr:     "127.0.0.1:0",
+			envWSAddr:      "127.0.0.1:0",
 		}), logger)
 	}()
 

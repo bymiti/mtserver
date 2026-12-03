@@ -3,11 +3,15 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"os/signal"
 	"syscall"
 
+	"github.com/goforgames/gopherserver/internal/bus"
+	"github.com/goforgames/gopherserver/internal/gateway"
 	"github.com/goforgames/gopherserver/internal/store"
 )
 
@@ -26,8 +30,8 @@ func runUntilSignal(logger *slog.Logger) error {
 	return run(ctx, os.Getenv, logger)
 }
 
-// run connects to the stores and serves until ctx is done. A clean stop
-// returns nil.
+// run connects to the stores and serves clients until ctx is done, then
+// shuts the gateway down gracefully. A clean stop returns nil.
 func run(ctx context.Context, getenv func(string) string, logger *slog.Logger) error {
 	cfg, err := loadConfig(getenv)
 	if err != nil {
@@ -50,8 +54,27 @@ func run(ctx context.Context, getenv func(string) string, logger *slog.Logger) e
 		}
 	}()
 
-	logger.Info("gopherserver started")
-	<-ctx.Done()
-	logger.Info("gopherserver stopping")
-	return nil
+	gw, err := gateway.New(gateway.Config{
+		Bus:      bus.NewLocal(),
+		Sessions: gateway.NewSessionStore(rdb, ""),
+		Logger:   logger,
+	})
+	if err != nil {
+		return err
+	}
+	var lc net.ListenConfig
+	tcp, err := lc.Listen(ctx, "tcp", cfg.tcpAddr)
+	if err != nil {
+		return fmt.Errorf("tcp listener: %w", err)
+	}
+	ws, err := lc.Listen(ctx, "tcp", cfg.wsAddr)
+	if err != nil {
+		_ = tcp.Close()
+		return fmt.Errorf("websocket listener: %w", err)
+	}
+
+	logger.Info("gopherserver started", "tcp", tcp.Addr().String(), "websocket", ws.Addr().String())
+	err = gw.Serve(ctx, tcp, ws)
+	logger.Info("gopherserver stopped")
+	return err
 }

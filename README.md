@@ -2,9 +2,9 @@
 
 An open-source multiplayer game server written in Go.
 
-**Status:** early development. The core process starts and connects to
-Postgres and Redis, and the binary protocol is implemented; the gateway and
-game runtimes are not built yet. See [docs/architecture.md](docs/architecture.md)
+**Status:** early development. The core process connects to Postgres and
+Redis and accepts clients over TCP and WebSocket using its binary protocol,
+with session resume; rooms and game runtimes are not built yet. See [docs/architecture.md](docs/architecture.md)
 for the design and [docs/protocol.md](docs/protocol.md) for the protocol.
 
 gopherserver is inspired by SmartFoxServer. It uses its own protocol and code;
@@ -22,6 +22,9 @@ export GOPHERSERVER_POSTGRES_URL='postgres://gopherserver:gopherserver@127.0.0.1
 export GOPHERSERVER_REDIS_URL='redis://127.0.0.1:56379/0'
 go run ./cmd/gopherserver
 ```
+
+Clients connect over TCP on port 7300 and over WebSocket on port 7301. Set
+`GOPHERSERVER_TCP_ADDR` and `GOPHERSERVER_WS_ADDR` to listen elsewhere.
 
 Run the tests, including the integration tests against the compose stack:
 

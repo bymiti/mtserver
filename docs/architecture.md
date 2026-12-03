@@ -1,7 +1,10 @@
 # Architecture
 
-> Status: design. Implemented so far: the core process skeleton and the
-> binary encoding and client protocol ([protocol.md](protocol.md)).
+> Status: design. Implemented so far: the binary encoding and client
+> protocol ([protocol.md](protocol.md)), and in the core process the gateway
+> over TCP and WebSocket with session resume, the in-process message bus and
+> the router. UDP, the room registry, the store API and the game runtimes
+> are not built yet.
 
 gopherserver is a multiplayer game server written in Go. Games plug in and out
 at runtime, written in any language, and the server is updated without

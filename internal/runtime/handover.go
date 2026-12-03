@@ -214,6 +214,21 @@ func (r *room) freeze(out chan<- roomState, batch *tickBatch, ticks uint64) {
 	out <- st
 }
 
+// CheckHandover reports whether a runtime for the games in specs can
+// adopt h: a game in both must have the same name. A core checks it
+// before it confirms a handover, as it can no longer refuse once the old
+// core has stopped.
+func CheckHandover(specs []Spec, h *Handover) error {
+	for _, gs := range h.games {
+		for _, s := range specs {
+			if s.ID == gs.id && s.Name != gs.name {
+				return fmt.Errorf("runtime: game %d is %q here and %q in the handover", gs.id, s.Name, gs.name)
+			}
+		}
+	}
+	return nil
+}
+
 // Adopt takes over from the core whose runtime froze h. Call it after New
 // and before Run, once the gateway holds the sessions that core saved, so
 // what the rooms send their players reaches them. The games and versions

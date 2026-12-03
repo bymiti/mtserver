@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -514,5 +515,136 @@ func TestCoreUpdate(t *testing.T) {
 	waitFor(t, "the game process to stop", func() bool { return len(processesOf(t, game)) == 0 })
 	if got := processesOf(t, server); len(got) != 0 {
 		t.Fatalf("cores %v left running", got)
+	}
+}
+
+// TestCoreUpdateFailsAfterFreeze lets a new core fail after the running
+// core has frozen and sent it everything, as a core whose games do not
+// match the rooms it is handed fails: it never serves, and the running
+// core takes back what it handed over and serves on, so its clients
+// resume their sessions there and play on. A core that comes up next then
+// takes over as usual.
+func TestCoreUpdateFailsAfterFreeze(t *testing.T) {
+	pgURL := os.Getenv("GOPHERSERVER_TEST_POSTGRES_URL")
+	redisURL := os.Getenv("GOPHERSERVER_TEST_REDIS_URL")
+	if pgURL == "" || redisURL == "" {
+		t.Skip("GOPHERSERVER_TEST_POSTGRES_URL and GOPHERSERVER_TEST_REDIS_URL must both be set")
+	}
+	dir, err := os.MkdirTemp("", "gs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	game := buildTicTacToe(t, dir)
+	t.Cleanup(func() {
+		for _, pid := range processesOf(t, game) {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	})
+	matches := deleteMatchesAtEnd(t, pgURL)
+	storeSock := filepath.Join(dir, "store.sock")
+	env := map[string]string{
+		envPostgresURL:    pgURL,
+		envRedisURL:       redisURL,
+		envTCPAddr:        "127.0.0.1:0",
+		envWSAddr:         "127.0.0.1:0",
+		envUDPAddr:        "127.0.0.1:0",
+		envStoreSocket:    storeSock,
+		envHandoverSocket: filepath.Join(dir, "handover.sock"),
+		envGames:          "1:tictactoe:spawn:" + game,
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	// start runs a core with env changed by change, and returns where it
+	// serves each time it starts serving, and its result.
+	start := func(change map[string]string) (<-chan listening, <-chan error) {
+		e := maps.Clone(env)
+		maps.Copy(e, change)
+		ready := make(chan listening, 4)
+		done := make(chan error, 1)
+		go func() { done <- run(ctx, envMap(e), logger, func(l listening) { ready <- l }) }()
+		return ready, done
+	}
+	wait := func(ready <-chan listening, done <-chan error) listening {
+		t.Helper()
+		select {
+		case l := <-ready:
+			return l
+		case err := <-done:
+			t.Fatalf("run: %v", err)
+		case <-time.After(30 * time.Second):
+			t.Fatal("the core did not start serving")
+		}
+		return listening{}
+	}
+
+	firstReady, firstDone := start(nil)
+	addrs := wait(firstReady, firstDone)
+	tcp := testclient.TCP(addrs.tcp)
+	ada, bob := connectPlayer(t, tcp), connectPlayer(t, tcp)
+	room := startMatch(t, spawnedGame, ada, bob)
+	play(t, room, ada, bob, 4, 0)
+	gamePIDs := processesOf(t, game)
+
+	// The core taking over knows game 1 by another name, so it cannot
+	// adopt the room it is handed.
+	_, badDone := start(map[string]string{envTakeOver: "true", envGames: "1:other:spawn:" + game})
+	ada.expectBye()
+	bob.expectBye()
+	select {
+	case err := <-badDone:
+		if err == nil || !strings.Contains(err.Error(), "in the handover") {
+			t.Fatalf("the failing core returned %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the failing core did not return")
+	}
+	if again := wait(firstReady, firstDone); again.tcp != addrs.tcp || again.storeSocket != storeSock {
+		t.Fatalf("the running core serves again at %+v, want %+v", again, addrs)
+	}
+	ada.resume()
+	bob.resume()
+	play(t, room, ada, bob, 1)
+	if got := processesOf(t, game); !slices.Equal(got, gamePIDs) {
+		t.Fatalf("game processes %v, want %v", got, gamePIDs)
+	}
+
+	// A core that comes up takes over from the core that carried on.
+	nextReady, nextDone := start(map[string]string{envTakeOver: "true"})
+	ada.expectBye()
+	bob.expectBye()
+	wait(nextReady, nextDone)
+	select {
+	case err := <-firstDone:
+		if err != nil {
+			t.Fatalf("the core that handed over returned %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the core that handed over did not return")
+	}
+	ada.resume()
+	bob.resume()
+	if m := bob.move(room, 2); m.Kind != protocol.KindReply {
+		t.Fatalf("move after the update: %s %v", m.Kind, m.Body)
+	}
+	for _, p := range []*ticTacToePlayer{ada, bob} {
+		p.expect(room, "moved")
+	}
+	if m := ada.move(room, 7); m.Kind != protocol.KindReply {
+		t.Fatalf("move: %v", m.Body)
+	}
+	for _, p := range []*ticTacToePlayer{ada, bob} {
+		p.expect(room, "moved")
+	}
+	*matches = append(*matches, expectOver(t, room, ada.id(), "line", ada, bob))
+	stop()
+	select {
+	case err := <-nextDone:
+		if err != nil {
+			t.Fatalf("the core that took over returned %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the core that took over did not stop")
 	}
 }

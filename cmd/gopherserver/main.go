@@ -1,6 +1,6 @@
 // Command gopherserver runs the gopherserver core process. Run as
 // "gopherserver supervise", it runs a core and replaces it with a new one
-// on SIGHUP, without dropping clients or matches.
+// on SIGHUP, without ending client sessions or matches.
 package main
 
 import (
@@ -15,6 +15,9 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/goforgames/gopherserver/internal/bus"
 	"github.com/goforgames/gopherserver/internal/gateway"
@@ -60,10 +63,11 @@ type listening struct {
 // its address is set, and the configured games, until ctx is done or a
 // core takes over on the handover socket. With take-over set, it first
 // takes over the sockets, sessions and rooms of the core on the handover
-// socket. ready, when set, learns where the server listens once it has
-// started. At the end it stops the gateway and the games, then the store
-// API, so games can save while their rooms close. A clean stop, and a
-// handover, return nil.
+// socket. ready, when set, learns where the server listens each time it
+// starts serving. At the end it stops the gateway and the games, then the
+// store API, so games can save while their rooms close. A clean stop, and
+// a handover, return nil. A handover that the next core does not see
+// through leaves this core serving, as it takes back what it handed over.
 func run(ctx context.Context, getenv func(string) string, logger *slog.Logger, ready func(listening)) error {
 	cfg, err := loadConfig(getenv)
 	if err != nil {
@@ -89,20 +93,74 @@ func run(ctx context.Context, getenv func(string) string, logger *slog.Logger, r
 		}
 	}()
 
-	// The stores are up before taking over, so little can fail after the
-	// old core has stopped.
-	var socks sockets
+	// The stores are up before taking over, and the core is built before
+	// confirming, so nothing that can fail is left once the old core stops.
 	var in *inherited
+	var confirm func() error
 	if cfg.takeOver {
-		if in, err = takeOver(ctx, cfg.handoverSocket); err != nil {
+		var conn *net.UnixConn
+		if in, conn, err = takeOver(ctx, cfg.handoverSocket); err != nil {
 			return err
 		}
+		defer func() { _ = conn.Close() }()
+		confirm = func() error { return confirmHandover(ctx, conn) }
+	}
+	for {
+		c, err := newCore(ctx, cfg, logger, pg, rdb, in)
+		if err == nil && confirm != nil {
+			if err = confirm(); err != nil {
+				c.abandon()
+			} else {
+				logger.Info("took over from the previous core", "sessions", len(in.sessions))
+			}
+		}
+		confirm = nil
+		if err != nil {
+			return err
+		}
+		if in != nil {
+			// The sessions come back first, so what the adopted rooms send
+			// their players waits for them.
+			c.gw.Restore(in.sessions)
+			if err := c.rt.Adopt(ctx, in.runtime); err != nil {
+				// CheckHandover passed, so only the bus can fail here.
+				logger.Error("taking the rooms back", "err", err)
+			}
+		}
+		next, err := c.serve(ctx, ready)
+		if next == nil {
+			return err
+		}
+		// The next core failed after this one froze: this core takes
+		// over from itself.
+		in = next
+		logger.Warn("the next core did not take over; carrying on", "err", err)
+	}
+}
+
+// newCore opens the sockets that in, when set, did not pass on and builds
+// the gateway, the runtime and the rest, ready to take over in. On error
+// it closes the sockets, leaving the files of inherited Unix sockets for
+// the core that still serves on them.
+func newCore(ctx context.Context, cfg config, logger *slog.Logger, pg *pgxpool.Pool, rdb *redis.Client, in *inherited) (*core, error) {
+	var socks sockets
+	closeSockets := func() {
+		if in != nil {
+			socks.release()
+		} else {
+			socks.close()
+		}
+	}
+	if in != nil {
 		socks = in.socks
-		logger.Info("took over from the previous core", "sessions", len(in.sessions))
+		if err := runtime.CheckHandover(cfg.games, in.runtime); err != nil {
+			closeSockets()
+			return nil, err
+		}
 	}
 	if err := openSockets(ctx, cfg, &socks); err != nil {
-		socks.close()
-		return err
+		closeSockets()
+		return nil, err
 	}
 
 	b := bus.NewLocal()
@@ -125,18 +183,18 @@ func run(ctx context.Context, getenv func(string) string, logger *slog.Logger, r
 			AdminToken: cfg.adminToken,
 		}, cfg.games)
 	}
-	if err == nil && in != nil {
-		// The sessions come back first, so what the adopted rooms send
-		// their players waits for them.
-		gw.Restore(in.sessions)
-		err = rt.Adopt(ctx, in.runtime)
-	}
 	if err != nil {
-		socks.close()
-		return err
+		closeSockets()
+		return nil, err
 	}
-	c := &core{cfg: cfg, logger: logger, gw: gw, rt: rt, reg: reg, storeAPI: storeAPI, socks: socks}
-	return c.serve(ctx, ready)
+	return &core{cfg: cfg, logger: logger, gw: gw, rt: rt, reg: reg, storeAPI: storeAPI, socks: socks}, nil
+}
+
+// abandon releases a core that will not take over after all, closing its
+// sockets but leaving the files of the Unix sockets it inherited.
+func (c *core) abandon() {
+	c.rt.Close()
+	c.socks.release()
 }
 
 // openSockets opens each socket cfg asks for that socks lacks: all of
@@ -194,8 +252,10 @@ type core struct {
 }
 
 // serve runs the started parts until ctx is done, the gateway or the
-// store API fails, or a core takes over, then stops them in order.
-func (c *core) serve(ctx context.Context, ready func(listening)) error {
+// store API fails, or a core takes over, then stops them in order. When a
+// handover froze this core but the next core did not take over, it
+// returns what was handed over, for this core to take back.
+func (c *core) serve(ctx context.Context, ready func(listening)) (*inherited, error) {
 	logger, socks := c.logger, c.socks
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -264,6 +324,7 @@ func (c *core) serve(ctx context.Context, ready func(listening)) error {
 	}
 
 	var err error
+	var next *inherited
 	handedOver := false
 loop:
 	for {
@@ -274,9 +335,9 @@ loop:
 			gwDone = nil
 			break loop
 		case conn := <-reqs:
-			var ok bool
-			if ok, err = c.handOver(conn, stopGW, gwDone, admin); ok {
-				gwDone, handedOver = nil, true
+			var frozen bool
+			if frozen, next, err = c.handOver(conn, stopGW, gwDone, admin); frozen {
+				gwDone, handedOver = nil, next == nil
 				break loop
 			}
 		}
@@ -299,27 +360,31 @@ loop:
 	if serr := <-storeDone; serr != nil {
 		err = errors.Join(err, fmt.Errorf("store api: %w", serr))
 	}
-	if handedOver {
+	switch {
+	case handedOver:
 		logger.Info("gopherserver handed over")
-	} else {
+	case next == nil:
 		logger.Info("gopherserver stopped")
 	}
-	return err
+	return next, err
 }
 
 // handOver hands everything to the core on conn. When the sockets cannot
-// be handed over it refuses, and the core carries on (false). Otherwise
-// the core stops taking client messages, freezes its rooms, stops the
-// gateway, which saves the sessions and sends each client a bye asking it
-// to resume, and sends the rest to the next core (true). An error after
-// that point cannot be undone: the gateway has stopped.
-func (c *core) handOver(conn *net.UnixConn, stopGW context.CancelFunc, gwDone <-chan error, admin *http.Server) (bool, error) {
+// be handed over it refuses, and the core carries on (frozen false).
+// Otherwise the core stops taking client messages, freezes its rooms and
+// stops the gateway, which saves the sessions and sends each client a bye
+// asking it to resume (frozen true), and sends the rest to the next core.
+// Once that core confirms it is ready, this one tells it to serve and
+// stops. When it does not, it has not served, so this core takes back
+// what it handed over: handOver returns that as next, for run to serve
+// again on the same sockets.
+func (c *core) handOver(conn *net.UnixConn, stopGW context.CancelFunc, gwDone <-chan error, admin *http.Server) (frozen bool, next *inherited, err error) {
 	defer func() { _ = conn.Close() }()
 	names, files, err := c.socks.files()
 	if err != nil {
 		c.logger.Error("refusing a handover", "err", err)
 		_, _ = conn.Write([]byte{0})
-		return false, nil
+		return false, nil, nil
 	}
 	defer closeFiles(files)
 	c.logger.Info("handing over to the next core")
@@ -338,8 +403,14 @@ func (c *core) handOver(conn *net.UnixConn, stopGW context.CancelFunc, gwDone <-
 	if c.socks.handover != nil {
 		_ = c.socks.handover.Close()
 	}
-	if err := sendHandover(conn, names, files, sessions, h); err != nil {
-		return true, errors.Join(gwErr, fmt.Errorf("handover: %w", err))
+	herr := sendHandover(conn, names, files, sessions, h)
+	if herr == nil {
+		return true, nil, gwErr
 	}
-	return true, gwErr
+	c.logger.Error("the next core did not take over", "err", herr)
+	in := &inherited{sessions: sessions, runtime: h}
+	if in.socks, err = socketsFrom(names, files); err != nil {
+		return true, nil, errors.Join(gwErr, herr, err)
+	}
+	return true, in, errors.Join(gwErr, herr)
 }

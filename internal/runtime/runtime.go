@@ -219,6 +219,10 @@ func New(cfg Config, specs []Spec) (*Runtime, error) {
 	return rt, nil
 }
 
+// Close releases a runtime that will not run: its games and the server
+// stop answering at their addresses. Call it instead of Run, not after.
+func (rt *Runtime) Close() { rt.closeGames() }
+
 func (rt *Runtime) closeGames() {
 	for _, g := range rt.games {
 		g.sub.Close()

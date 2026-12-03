@@ -23,9 +23,16 @@ import (
 // It then sends an 8-byte big-endian length with its listening sockets
 // attached as SCM_RIGHTS, and that many bytes of the binary encoding: a
 // map with sockets (their names, in the order attached), sessions (the IDs
-// it saved) and runtime (runtime.Handover.Value). The new core answers one
-// byte once it has read everything, and the old core exits.
-const handoverFormat byte = 1
+// it saved) and runtime (runtime.Handover.Value).
+//
+// The new core reads everything and builds itself, and only then sends
+// one byte, 1, saying it is ready. The old core answers that with one
+// byte, 1, and exits; the new core serves once it has read it. Either
+// core that sees anything else, or the socket closing, does not serve on
+// that handover: the new core exits, and the old core, which has then
+// sent no answer, takes back what it handed over and serves again. So at
+// most one core serves, and the old one does unless the new one is ready.
+const handoverFormat byte = 2
 
 // handoverTimeout bounds each step of a handover on the socket.
 const handoverTimeout = 30 * time.Second
@@ -81,6 +88,13 @@ func (s sockets) close() {
 	for _, ns := range s.list() {
 		_ = ns.c.Close()
 	}
+}
+
+// release closes every socket but leaves the files of the Unix ones, for
+// the core that serves on them.
+func (s sockets) release() {
+	s.keepUnixPaths()
+	s.close()
 }
 
 // keepUnixPaths makes closing the Unix listeners leave their socket files,
@@ -182,9 +196,17 @@ func sendHandover(c *net.UnixConn, names []string, files []*os.File, sessions []
 	if _, err := c.Write(payload); err != nil {
 		return err
 	}
-	var ack [1]byte
-	if _, err := io.ReadFull(c, ack[:]); err != nil {
-		return fmt.Errorf("the next core did not confirm: %w", err)
+	// The next core builds itself before it is ready; the wait starts now.
+	_ = c.SetDeadline(time.Now().Add(handoverTimeout))
+	var ready [1]byte
+	if _, err := io.ReadFull(c, ready[:]); err != nil {
+		return fmt.Errorf("the next core is not ready: %w", err)
+	}
+	if ready[0] != 1 {
+		return fmt.Errorf("the next core answered %d, not ready", ready[0])
+	}
+	if _, err := c.Write([]byte{1}); err != nil {
+		return fmt.Errorf("telling the next core to serve: %w", err)
 	}
 	return nil
 }
@@ -205,15 +227,27 @@ type inherited struct {
 }
 
 // takeOver asks the core listening on the handover socket at path to hand
-// over, and returns what it handed over once it has confirmed.
-func takeOver(ctx context.Context, path string) (*inherited, error) {
+// over, and returns what it handed over and the connection, on which
+// confirmHandover then completes the handover. On error the connection is
+// closed, and the old core serves on.
+func takeOver(ctx context.Context, path string) (in *inherited, conn *net.UnixConn, err error) {
 	var d net.Dialer
 	nc, err := d.DialContext(ctx, "unix", path)
 	if err != nil {
-		return nil, fmt.Errorf("handover: %w", err)
+		return nil, nil, fmt.Errorf("handover: %w", err)
 	}
 	c := nc.(*net.UnixConn)
-	defer func() { _ = c.Close() }()
+	defer func() {
+		if err != nil {
+			_ = c.Close()
+		}
+	}()
+	in, err = readHandover(c)
+	return in, c, err
+}
+
+// readHandover reads what the old core on c hands over.
+func readHandover(c *net.UnixConn) (*inherited, error) {
 	_ = c.SetDeadline(time.Now().Add(handoverTimeout))
 	if _, err := c.Write([]byte{handoverFormat}); err != nil {
 		return nil, fmt.Errorf("handover: %w", err)
@@ -259,14 +293,30 @@ func takeOver(ctx context.Context, path string) (*inherited, error) {
 	}
 	in, err := parseHandover(payload, files)
 	closeFiles(files) // the sockets hold descriptors of their own
-	if err != nil {
-		return nil, err
-	}
+	return in, err
+}
+
+// confirmHandover tells the old core on c that this core is ready to
+// serve, and waits for it to answer that it has stopped. Without that
+// answer the old core serves on, and this one must not.
+func confirmHandover(ctx context.Context, c *net.UnixConn) error {
 	if _, err := c.Write([]byte{1}); err != nil {
-		in.socks.close()
-		return nil, fmt.Errorf("handover: %w", err)
+		return fmt.Errorf("handover: telling the old core this one is ready: %w", err)
 	}
-	return in, nil
+	// The old core answers at once or not at all, and gives up on this
+	// core within handoverTimeout; the deadline only guards against a
+	// core that hangs.
+	_ = c.SetDeadline(time.Now().Add(2 * handoverTimeout))
+	stop := context.AfterFunc(ctx, func() { _ = c.SetDeadline(time.Now()) })
+	defer stop()
+	var b [1]byte
+	if _, err := io.ReadFull(c, b[:]); err != nil {
+		return fmt.Errorf("handover: the old core carried on: %w", err)
+	}
+	if b[0] != 1 {
+		return fmt.Errorf("handover: the old core answered %d", b[0])
+	}
+	return nil
 }
 
 // parseRights returns the descriptors an SCM_RIGHTS message carries.
@@ -312,18 +362,31 @@ func parseHandover(payload []byte, files []*os.File) (*inherited, error) {
 	if in.runtime, err = runtime.HandoverFromValue(m["runtime"]); err != nil {
 		return nil, err
 	}
+	sockNames := make([]string, len(names))
 	for i, nv := range names {
-		name, _ := nv.(string)
-		if err := in.socks.set(name, files[i]); err != nil {
-			in.socks.close()
-			return nil, err
-		}
+		sockNames[i], _ = nv.(string)
 	}
-	if in.socks.tcp == nil || in.socks.ws == nil || in.socks.udp == nil {
-		in.socks.close()
-		return nil, errors.New("handover: a client socket is missing")
+	if in.socks, err = socketsFrom(sockNames, files); err != nil {
+		return nil, err
 	}
 	return in, nil
+}
+
+// socketsFrom makes the sockets named names of files, which keep
+// descriptors of their own.
+func socketsFrom(names []string, files []*os.File) (sockets, error) {
+	var s sockets
+	for i, name := range names {
+		if err := s.set(name, files[i]); err != nil {
+			s.release()
+			return sockets{}, err
+		}
+	}
+	if s.tcp == nil || s.ws == nil || s.udp == nil {
+		s.release()
+		return sockets{}, errors.New("handover: a client socket is missing")
+	}
+	return s, nil
 }
 
 // set makes the socket named name from f.

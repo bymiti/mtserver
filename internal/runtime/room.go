@@ -50,6 +50,9 @@ type room struct {
 	done   chan struct{} // closed once the loop has returned
 	// release, when set, frees the room's link once the room has closed.
 	release func()
+	// creator joins first, before the loop takes anything else, so the
+	// creator is the room's first player and owner.
+	creator *creatorJoin
 
 	mu      sync.Mutex
 	members map[string]struct{}
@@ -102,6 +105,13 @@ func (r *room) lose() { r.events.push(closeRoom{reason: contract.ReasonGameLost,
 // run is the room's loop.
 func (r *room) run() {
 	defer close(r.done)
+	if r.creator != nil {
+		// A refused creator leaves the room empty; the close goes through
+		// the queue, where a lost game still wins over it.
+		if c := r.event(*r.creator); c != nil {
+			r.events.push(*c)
+		}
+	}
 	var tickC <-chan time.Time
 	if r.tick > 0 {
 		t := time.NewTicker(r.tick)
@@ -372,13 +382,10 @@ func (r *room) finish(c closeRoom) {
 		}
 	}
 	for _, ev := range r.events.take() {
-		switch ev := ev.(type) {
-		case creatorJoin:
-			r.g.rt.replyError(ev.e, closed)
-		case quickJoin:
-			// Another room may still take the player.
-			ev.tried = append(ev.tried, r.id)
-			r.g.quickJoin(ev)
+		// Another room may still take a quick join's player.
+		if qj, ok := ev.(quickJoin); ok {
+			qj.tried = append(qj.tried, r.id)
+			r.g.quickJoin(qj)
 		}
 	}
 	for _, p := range players {

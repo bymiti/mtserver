@@ -36,8 +36,9 @@ A bad setting gets `bad_request`.
   password gets `forbidden` with `details` `{"reason": "password"}`, a full
   room `forbidden` with `{"reason": "full"}`, both before the game hears of
   the player. The creator needs no password.
-- **Owner.** The player in the room longest is its owner: the creator
-  first, then, when the owner leaves, the player who joined next.
+- **Owner.** The player in the room longest is its owner: the creator,
+  who always joins first, then, when the owner leaves, the player who
+  joined next.
 - **Empty rooms close** when their last player leaves, with reason `empty`.
 
 ### Room requests
@@ -97,7 +98,8 @@ nothing.
 - **User variables** belong to a client session. It sets them with
   `user.vars.set` to the server, with `{vars}`. The other players of each room
   the session is in get the message `user.vars.changed` from that room with
-  `{player, vars}`. They end with the session.
+  `{player, vars}`. They end with the session, and with the core: a
+  session resumed on the next core starts with none.
 
 ## Matchmaking
 
@@ -136,6 +138,7 @@ be set.
   a one-way message too.
 - **Admin broadcasts.** A session becomes an admin by logging in with the
   token in `GOPHERSERVER_ADMIN_TOKEN`, at least 16 bytes long, and stays one
-  until it ends. With no token set, no session can. Every live session then
+  until it ends or the core stops; a session resumed on the next core logs
+  in again. With no token set, no session can. Every live session then
   gets the message `admin.message` from the server, with the broadcast's
   `body` as its body.

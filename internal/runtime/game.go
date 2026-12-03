@@ -366,6 +366,7 @@ func (g *game) createRoom(e bus.Envelope, c createSpec) {
 		return
 	}
 	r := newRoom(g, lnk, info, id, sub, c.settings)
+	r.creator = &creatorJoin{e: e, session: session}
 	if inst != nil {
 		r.release = inst.close
 	}
@@ -385,7 +386,6 @@ func (g *game) createRoom(e bus.Envelope, c createSpec) {
 		inst.open(r)
 	}
 	g.rt.cfg.Registry.Add(registry.Room{ID: id, Game: g.spec.Name, Version: info.version, Location: g.location()})
-	r.events.push(creatorJoin{e: e, session: session})
 	go func() {
 		defer g.work.Done()
 		r.run()

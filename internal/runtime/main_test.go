@@ -54,7 +54,7 @@ func TestMain(m *testing.M) {
 	goleak.VerifyTestMain(m, goleak.Cleanup(func(int) {
 		_ = testWASMCache.Close(context.Background())
 		_ = os.RemoveAll(dir)
-		removeProbeWASM()
+		removeTestModules()
 	}))
 }
 

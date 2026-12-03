@@ -44,7 +44,7 @@ jobs:
       - name: Vet
         run: go vet ./...
       - name: Vet WASM builds
-        run: GOOS=wasip1 GOARCH=wasm go vet ./sdk/... ./examples/... ./internal/runtime/testdata/probewasm
+        run: GOOS=wasip1 GOARCH=wasm go vet ./sdk/... ./examples/... ./internal/runtime/testdata/probewasm ./internal/runtime/testdata/silentwasm
       - name: Lint
         uses: golangci/golangci-lint-action@v9
         with:
@@ -56,7 +56,7 @@ jobs:
           GOARCH: wasm
         with:
           version: latest
-          args: ./sdk/... ./examples/... ./internal/runtime/testdata/probewasm
+          args: ./sdk/... ./examples/... ./internal/runtime/testdata/probewasm ./internal/runtime/testdata/silentwasm
       - name: Vulnerabilities
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
       - name: Test

@@ -49,58 +49,92 @@ func wasmSpec(module string, id uint64, name string, tick time.Duration) Spec {
 	}
 }
 
-// The probe's WASM module, built once per test binary.
-var probeModule struct {
+// testModule is a test game's WASM module, built once per test binary.
+type testModule struct {
 	once sync.Once
-	dir  string
 	path string
 	err  error
 }
 
+// The test modules, and the directory they are built in.
+var (
+	probeModule, silentModule testModule
+	testModulesDir            struct {
+		once sync.Once
+		path string
+		err  error
+	}
+)
+
 // probeWASM builds the probe game as a WASM module and returns its path.
 func probeWASM(t *testing.T) string {
 	t.Helper()
-	probeModule.once.Do(func() {
+	return buildTestModule(t, &probeModule, "probewasm")
+}
+
+// silentWASM builds the module that leaves a request unanswered on
+// request and returns its path.
+func silentWASM(t *testing.T) string {
+	t.Helper()
+	return buildTestModule(t, &silentModule, "silentwasm")
+}
+
+// buildTestModule builds the WASM module in testdata/<name> once and
+// returns its path.
+func buildTestModule(t *testing.T, m *testModule, name string) string {
+	t.Helper()
+	m.once.Do(func() {
+		testModulesDir.once.Do(func() { testModulesDir.path, testModulesDir.err = os.MkdirTemp("", "gswasm") })
+		if m.err = testModulesDir.err; m.err != nil {
+			return
+		}
 		goTool, err := exec.LookPath("go")
 		if err != nil {
-			probeModule.err = err
+			m.err = err
 			return
 		}
-		if probeModule.dir, err = os.MkdirTemp("", "gswasm"); err != nil {
-			probeModule.err = err
-			return
-		}
-		path := filepath.Join(probeModule.dir, "probe.wasm")
-		cmd := exec.CommandContext(context.Background(), goTool, "build", "-buildmode=c-shared", "-o", path, "./testdata/probewasm")
+		path := filepath.Join(testModulesDir.path, name+".wasm")
+		cmd := exec.CommandContext(context.Background(), goTool, "build", "-buildmode=c-shared", "-o", path, "./testdata/"+name)
 		cmd.Env = append(os.Environ(), "GOOS=wasip1", "GOARCH=wasm", "CGO_ENABLED=0")
 		if out, err := cmd.CombinedOutput(); err != nil {
-			probeModule.err = errors.New(err.Error() + "\n" + string(out))
+			m.err = errors.New(err.Error() + "\n" + string(out))
 			return
 		}
-		probeModule.path = path
+		m.path = path
 	})
-	if probeModule.err != nil {
-		t.Fatalf("building the probe as WASM: %v", probeModule.err)
+	if m.err != nil {
+		t.Fatalf("building %s as WASM: %v", name, m.err)
 	}
-	return probeModule.path
+	return m.path
 }
 
-func removeProbeWASM() {
-	if probeModule.dir != "" {
-		_ = os.RemoveAll(probeModule.dir)
+func removeTestModules() {
+	if testModulesDir.path != "" {
+		_ = os.RemoveAll(testModulesDir.path)
 	}
 }
 
-// TestWASMFailureLosesOnlyItsRoom makes one WASM room panic, exit and spin
-// in turn: each time that room closes with game_lost and its instance is
-// gone, while another room of the same game plays on and new rooms open.
+// TestWASMFailureLosesOnlyItsRoom makes one WASM room panic, exit, spin
+// and sleep past the call timeout in turn: each time that room closes with
+// game_lost within the timeout and its instance is gone, while another
+// room of the same game plays on and new rooms open.
 func TestWASMFailureLosesOnlyItsRoom(t *testing.T) {
-	e := startRuntimeWith(t, func(c *Config) { c.CallTimeout = time.Second }, wasmSpec(probeWASM(t), 1, "probe", 0))
+	const callTimeout = time.Second
+	e := startRuntimeWith(t, func(c *Config) { c.CallTimeout = callTimeout }, wasmSpec(probeWASM(t), 1, "probe", 0))
 	ada, bob := e.player(t, "ada"), e.player(t, "bob")
 	steady := bus.Room(ada.createRoom(1, nil))
 	bob.join(steady)
 
-	for _, failure := range []string{"panic", "exit", "spin"} {
+	for _, f := range []struct {
+		failure string
+		body    any
+	}{
+		{"panic", nil},
+		{"exit", nil},
+		{"spin", nil},
+		{"sleep", map[string]any{"ms": uint64(time.Minute.Milliseconds())}},
+	} {
+		failure := f.failure
 		cy, dan := e.player(t, "cy-"+failure), e.player(t, "dan-"+failure)
 		id := cy.createRoom(1, nil)
 		doomed := bus.Room(id)
@@ -109,7 +143,11 @@ func TestWASMFailureLosesOnlyItsRoom(t *testing.T) {
 			t.Fatalf("the room runs at %q", loc.Location)
 		}
 
-		wantError(t, cy.request(doomed, failure, nil), protocol.CodeInternal)
+		start := time.Now()
+		wantError(t, cy.request(doomed, failure, f.body), protocol.CodeInternal)
+		if took := time.Since(start); took > callTimeout+2*time.Second {
+			t.Fatalf("after %s: the failed request took %v, over the call timeout of %v", failure, took, callTimeout)
+		}
 		for _, p := range []*player{cy, dan} {
 			if closed := p.expect(contract.ClientRoomClosed); !reflect.DeepEqual(closed.Body, map[string]any{"reason": contract.ReasonGameLost}) {
 				t.Fatalf("after %s: closed %v", failure, closed.Body)
@@ -133,6 +171,39 @@ func TestWASMFailureLosesOnlyItsRoom(t *testing.T) {
 	}
 	ada.quiet(50 * time.Millisecond)
 	bob.quiet(0)
+}
+
+// TestWASMUnansweredRequestLosesRoom sends a WASM room a request its
+// module leaves unanswered, which breaks the contract: the room closes with
+// game_lost and its instance is gone, while the game opens new rooms.
+func TestWASMUnansweredRequestLosesRoom(t *testing.T) {
+	e := startRuntime(t, wasmSpec(silentWASM(t), 1, "silent", 0))
+	ada := e.player(t, "ada")
+	// The module sends no welcome, which the createRoom helper waits for.
+	open := func() uint64 {
+		var id uint64
+		eventually(t, "a room to open", func() bool {
+			m := ada.request(bus.Game(1), contract.ClientCreateRoom, nil)
+			body, _ := m.Body.(map[string]any)
+			id, _ = body["room"].(uint64)
+			return m.Kind == protocol.KindReply && id != 0
+		})
+		return id
+	}
+	id := open()
+	in := roomInstance(t, e, id)
+	room := bus.Room(id)
+	wantReply(t, ada.request(room, "echo", nil))
+
+	wantError(t, ada.request(room, "ignore", nil), protocol.CodeInternal)
+	if closed := ada.expect(contract.ClientRoomClosed); !reflect.DeepEqual(closed.Body, map[string]any{"reason": contract.ReasonGameLost}) {
+		t.Fatalf("closed %v", closed.Body)
+	}
+	if !in.mod.IsClosed() {
+		t.Fatal("the instance that left a request unanswered is still open")
+	}
+	fresh := bus.Room(open())
+	wantReply(t, ada.request(fresh, "echo", nil))
 }
 
 // TestWASMClosedRoomFreesItsInstance closes WASM rooms in each clean way,

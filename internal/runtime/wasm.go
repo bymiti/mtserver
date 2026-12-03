@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
@@ -159,6 +160,7 @@ type instance struct {
 	lost   bool
 
 	// State of the event being handled, read by the host functions.
+	wake    <-chan struct{}   // closed when the event runs out of time
 	inbox   []byte            // what recv copies next
 	request uint64            // ID of the request being handled, or 0
 	reply   *protocol.Message // the module's answer to it
@@ -198,13 +200,13 @@ func (in *instance) event(ctx context.Context, m protocol.Message) (any, error) 
 		return nil, err
 	}
 	in.lastID = m.ID
-	in.inbox, in.reply, in.request = payload, nil, 0
+	in.wake, in.inbox, in.reply, in.request = ctx.Done(), payload, nil, 0
 	if m.Kind == protocol.KindRequest {
 		in.request = m.ID
 	}
 	_, err = in.fn.Call(context.WithValue(ctx, instanceKey{}, in), uint64(len(payload)))
 	reply := in.reply
-	in.inbox, in.reply, in.request = nil, nil, 0
+	in.wake, in.inbox, in.reply, in.request = nil, nil, nil, 0
 	if err != nil {
 		in.fail(err)
 		return nil, fmt.Errorf("%w: %w", errInstanceLost, err)
@@ -213,7 +215,9 @@ func (in *instance) event(ctx context.Context, m protocol.Message) (any, error) 
 	case m.Kind != protocol.KindRequest:
 		return nil, nil
 	case reply == nil:
-		return nil, fmt.Errorf("runtime: the game did not answer %s", m.Name)
+		err := fmt.Errorf("runtime: the game did not answer %s", m.Name)
+		in.fail(err)
+		return nil, fmt.Errorf("%w: %w", errInstanceLost, err)
 	case reply.Kind == protocol.KindError:
 		e, err := protocol.ParseError(*reply)
 		if err != nil {
@@ -222,6 +226,19 @@ func (in *instance) event(ctx context.Context, m protocol.Message) (any, error) 
 		return nil, e
 	}
 	return reply.Body, nil
+}
+
+// sleep is the instance's WASI sleep, which a guest's timers and sleeps
+// wait in. It ends early when the event runs out of time, so the instance
+// is stopped at its call timeout even while it sleeps: wazero stops a
+// guest whose context has ended only while the guest's own code runs.
+func (in *instance) sleep(ns int64) {
+	t := time.NewTimer(time.Duration(ns))
+	defer t.Stop()
+	select {
+	case <-t.C:
+	case <-in.wake:
+	}
 }
 
 // received handles a message the module sent during an event: its answer

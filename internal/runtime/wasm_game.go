@@ -106,10 +106,11 @@ func (g *game) describeWASM(ctx context.Context, mod *wasmModule) (gameInfo, err
 
 // instantiate starts an instance of mod for room id, 0 for none.
 func (g *game) instantiate(mod *wasmModule, id uint64) (*instance, error) {
+	in := &instance{g: g, roomID: id}
 	cfg := wazero.NewModuleConfig().
 		WithName(""). // instances of one module run side by side
 		WithStartFunctions(wasmInit).
-		WithSysWalltime().WithSysNanotime().WithSysNanosleep().
+		WithSysWalltime().WithSysNanotime().WithNanosleep(in.sleep).
 		WithRandSource(rand.Reader).
 		WithStdout(os.Stdout).WithStderr(os.Stderr)
 	for _, kv := range g.spec.Env {
@@ -119,16 +120,21 @@ func (g *game) instantiate(mod *wasmModule, id uint64) (*instance, error) {
 	cfg = cfg.WithEnv(contract.EnvGameName, g.spec.Name)
 	ctx, cancel := context.WithTimeout(context.Background(), g.rt.cfg.StartTimeout)
 	defer cancel()
+	in.wake = ctx.Done()
 	m, err := g.rt.wasm.r.InstantiateModule(ctx, mod.compiled, cfg)
+	in.wake = nil
 	if err != nil {
 		return nil, fmt.Errorf("starting an instance: %w", err)
 	}
-	return &instance{g: g, mod: m, fn: m.ExportedFunction(wasmEvent), roomID: id}, nil
+	in.mod, in.fn = m, m.ExportedFunction(wasmEvent)
+	return in, nil
 }
 
 // storeCall answers a WASM game's store API request. A request that names
 // a game must name this one, so a game writes only its own namespace and
-// records only its own matches.
+// records only its own matches. Player records, shared by every game, and
+// match records read by ID name no game, so every game reaches them, as a
+// game process does through the store socket.
 func (g *game) storeCall(ctx context.Context, name string, body any) (any, error) {
 	if args, ok := body.(map[string]any); ok {
 		if game, ok := args["game"]; ok && game != g.spec.Name {

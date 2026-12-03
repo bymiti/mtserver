@@ -148,14 +148,16 @@ the describe request, of `size` bytes. It imports from module `gopher`:
   reply or error before `gopher_event` returns. Host and store calls work
   only during an event.
 - A store request that names a game must name this one: a WASM game reaches
-  only its own namespace.
+  only its own namespace. Player records, shared by every game, and match
+  records read by ID name no game.
 - An instance has WASI's clocks and random source, writes to the core's
   standard output and error, and has no files or network. Its memory is
   capped at 256 MiB.
 - **Failure.** An instance that traps, exits, breaks these rules, or is
   still handling an event when the core's call timeout (10 s) passes is
-  stopped. Its room closes with `game_lost`, without `room.closing`, and a
-  client waiting on the event gets `internal`. The game's other rooms run
+  stopped, whether it is running, sleeping or waiting on a store call. Its
+  room closes with `game_lost`, without `room.closing`, and a client
+  waiting on the event gets `internal`. The game's other rooms run
   on, and new rooms start new instances.
 
 ## Running games

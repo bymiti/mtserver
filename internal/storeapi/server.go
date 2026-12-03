@@ -95,6 +95,17 @@ func (s *Server) serveConn(ctx context.Context, c net.Conn) {
 	}
 }
 
+// Call answers one store API request in process, for a game that reaches
+// the store through its host rather than the socket. It returns the reply
+// body, or a protocol.ErrorBody as the error.
+func (s *Server) Call(ctx context.Context, name string, body any) (any, error) {
+	out, err := s.call(ctx, name, body)
+	if err != nil {
+		return nil, s.errorBody(name, err)
+	}
+	return out, nil
+}
+
 // fail sends a fatal error that belongs to the connection.
 func (s *Server) fail(conn transport.Conn, code protocol.Code, text string) {
 	m, err := protocol.NewError(0, 0, protocol.ErrorBody{Code: code, Text: truncate(text)})

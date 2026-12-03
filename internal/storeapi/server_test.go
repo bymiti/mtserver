@@ -47,9 +47,9 @@ func socketPath(t *testing.T) string {
 	return filepath.Join(dir, "store.sock")
 }
 
-// startServer serves the store API on a fresh socket and returns its path
-// and a game name unique to the test, whose rows are deleted at the end.
-func startServer(t *testing.T) (path, game string) {
+// newTestServer returns a server on the test database and a game name
+// unique to the test, whose rows are deleted at the end.
+func newTestServer(t *testing.T) (srv *Server, game string) {
 	t.Helper()
 	url := os.Getenv("GOPHERSERVER_TEST_POSTGRES_URL")
 	if url == "" {
@@ -70,7 +70,14 @@ func startServer(t *testing.T) (path, game string) {
 		_, _ = pool.Exec(ctx, "DELETE FROM match_results WHERE game = $1", game)
 		_, _ = pool.Exec(ctx, "DELETE FROM players WHERE id = $1", game)
 	})
+	return NewServer(store.New(pool), slog.New(slog.NewTextHandler(io.Discard, nil))), game
+}
 
+// startServer serves the store API on a fresh socket and returns its path
+// and a game name unique to the test, whose rows are deleted at the end.
+func startServer(t *testing.T) (path, game string) {
+	t.Helper()
+	srv, game := newTestServer(t)
 	path = socketPath(t)
 	ln, err := unixsock.Listen(testContext(t), path)
 	if err != nil {
@@ -78,7 +85,6 @@ func startServer(t *testing.T) (path, game string) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	srv := NewServer(store.New(pool), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	go func() { done <- srv.Serve(ctx, ln) }()
 	t.Cleanup(func() {
 		cancel()
@@ -174,6 +180,34 @@ func TestCallErrors(t *testing.T) {
 	// The connection stays usable after errors.
 	if _, err := c.Call(ctx, CallPut, map[string]any{"game": game, "key": "k", "value": nil}); err != nil {
 		t.Fatalf("put after errors: %v", err)
+	}
+}
+
+// TestInProcessCall answers requests without a socket, with the same
+// replies and error codes as over one.
+func TestInProcessCall(t *testing.T) {
+	srv, game := newTestServer(t)
+	ctx := testContext(t)
+	if _, err := srv.Call(ctx, CallPut, map[string]any{"game": game, "key": "k", "value": "v"}); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	got, err := srv.Call(ctx, CallGet, map[string]any{"game": game, "key": "k"})
+	if err != nil || !reflect.DeepEqual(got, map[string]any{"value": "v"}) {
+		t.Fatalf("get = %#v, %v", got, err)
+	}
+	for _, tc := range []struct {
+		name string
+		body any
+		code protocol.Code
+	}{
+		{CallGet, map[string]any{"game": game, "key": "missing"}, protocol.CodeNotFound},
+		{CallGet, "not a map", protocol.CodeBadRequest},
+		{"no.such.call", map[string]any{}, protocol.CodeNotFound},
+	} {
+		var e protocol.ErrorBody
+		if _, err := srv.Call(ctx, tc.name, tc.body); !errors.As(err, &e) || e.Code != tc.code {
+			t.Errorf("%s %v: err = %v, want code %s", tc.name, tc.body, err, tc.code)
+		}
 	}
 }
 

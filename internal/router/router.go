@@ -88,8 +88,12 @@ func (r *Router) Reply(ctx context.Context, e bus.Envelope, body any) error {
 
 // ReplyError answers request e with an error.
 func (r *Router) ReplyError(ctx context.Context, e bus.Envelope, code protocol.Code, text string) error {
-	body := protocol.ErrorBody{Code: code, Text: text}.Body()
-	return r.answer(ctx, e, protocol.Message{Kind: protocol.KindError, ReplyTo: e.Message.ID, Body: body})
+	return r.ReplyErrorBody(ctx, e, protocol.ErrorBody{Code: code, Text: text})
+}
+
+// ReplyErrorBody answers request e with the error eb.
+func (r *Router) ReplyErrorBody(ctx context.Context, e bus.Envelope, eb protocol.ErrorBody) error {
+	return r.answer(ctx, e, protocol.Message{Kind: protocol.KindError, ReplyTo: e.Message.ID, Body: eb.Body()})
 }
 
 func (r *Router) answer(ctx context.Context, e bus.Envelope, m protocol.Message) error {

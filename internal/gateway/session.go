@@ -393,11 +393,15 @@ func (s *session) restoreState(st sessionState) {
 	}
 }
 
-// release frees what the session holds outside itself.
+// release frees what the session holds outside itself. deleteToken means
+// the session has ended for good, rather than being saved at shutdown.
 func (s *session) release(deleteToken bool) {
 	s.srv.removeSession(s)
 	s.sub.Close()
 	if deleteToken {
 		s.srv.deleteToken(s.id)
+		if s.srv.cfg.SessionEnded != nil {
+			s.srv.cfg.SessionEnded(s.id)
+		}
 	}
 }

@@ -102,6 +102,16 @@ func (d *RoomDirectory) Remove(ctx context.Context, id uint64) (bool, error) {
 	return n == 1, err
 }
 
+// NewID returns a room ID no earlier call returned, counting from 1, so
+// room IDs stay unique across core restarts.
+func (d *RoomDirectory) NewID(ctx context.Context) (uint64, error) {
+	n, err := d.rdb.Incr(ctx, d.prefix+"next_id").Uint64()
+	if err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
 // Get returns the entry for room id, and false when there is none.
 func (d *RoomDirectory) Get(ctx context.Context, id uint64) (Room, bool, error) {
 	h, err := d.rdb.HGetAll(ctx, d.roomKey(id)).Result()

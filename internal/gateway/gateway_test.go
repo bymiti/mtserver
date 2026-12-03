@@ -509,3 +509,50 @@ func TestLargeFrames(t *testing.T) {
 		})
 	}
 }
+
+// TestSessionEndedHook checks that the hook hears of sessions that end for
+// good, by bye or by expiry, but not of a drop inside the resume window or
+// of a session saved at shutdown.
+func TestSessionEndedHook(t *testing.T) {
+	ended := make(chan string, 4)
+	e := newEnv(t, func(c *Config) {
+		c.ResumeWindow = 300 * time.Millisecond
+		c.SessionEnded = func(id string) { ended <- id }
+	})
+	ctx := testContext(t)
+	wantEnded := func(id string) {
+		t.Helper()
+		select {
+		case got := <-ended:
+			if got != id {
+				t.Fatalf("ended %q, want %q", got, id)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("session %q did not end", id)
+		}
+	}
+
+	byeClient := connect(t, testclient.TCP(e.tcp))
+	if err := byeClient.Bye(ctx); err != nil {
+		t.Fatal(err)
+	}
+	wantEnded(byeClient.Session())
+
+	dropped := connect(t, testclient.TCP(e.tcp))
+	_ = dropped.Drop()
+	live := connect(t, testclient.TCP(e.tcp)) // still connected at shutdown
+	select {
+	case id := <-ended:
+		t.Fatalf("session %q ended while still resumable", id)
+	case <-time.After(100 * time.Millisecond):
+	}
+	wantEnded(dropped.Session())
+
+	e.stop()
+	select {
+	case id := <-ended:
+		t.Fatalf("session %q ended at shutdown, want it saved", id)
+	default:
+	}
+	_ = live
+}

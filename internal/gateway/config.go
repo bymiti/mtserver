@@ -60,6 +60,11 @@ type Config struct {
 	// SessionBuffer is how many bus messages wait for a session before
 	// senders block.
 	SessionBuffer int
+	// SessionEnded, when set, is called with the ID of each session that
+	// ends for good: closed by its client, expired or ended by the server.
+	// A session saved at shutdown for its client to resume has not ended.
+	// It must not block.
+	SessionEnded func(id string)
 	// WebSocketOrigins lists the browser origins, as host patterns, allowed
 	// to open WebSocket connections besides the server's own host.
 	WebSocketOrigins []string

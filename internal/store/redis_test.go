@@ -183,3 +183,18 @@ func TestRoomDirectoryRejectsInvalidEntries(t *testing.T) {
 		}
 	}
 }
+
+func TestRoomDirectoryNewID(t *testing.T) {
+	rdb, prefix := testRedis(t)
+	d := NewRoomDirectory(rdb, prefix)
+	ctx := testContext(t)
+	for want := uint64(1); want <= 3; want++ {
+		id, err := d.NewID(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if id != want {
+			t.Fatalf("NewID = %d, want %d", id, want)
+		}
+	}
+}

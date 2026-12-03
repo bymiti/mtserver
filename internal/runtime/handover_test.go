@@ -22,8 +22,14 @@ import (
 // cores share, which keeps room IDs unique.
 func adoptRuntime(t *testing.T, h *Handover, reg *registry.Registry, specs ...Spec) *testEnv {
 	t.Helper()
+	return adoptRuntimeWith(t, h, reg, nil, specs...)
+}
+
+// adoptRuntimeWith is adoptRuntime with a config configure may change.
+func adoptRuntimeWith(t *testing.T, h *Handover, reg *registry.Registry, configure func(*Config), specs ...Spec) *testEnv {
+	t.Helper()
 	b := bus.NewLocal()
-	rt, err := New(Config{
+	cfg := Config{
 		Bus: b, Registry: reg,
 		Logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
 		CallTimeout:     5 * time.Second,
@@ -31,7 +37,11 @@ func adoptRuntime(t *testing.T, h *Handover, reg *registry.Registry, specs ...Sp
 		MaxRestartDelay: 200 * time.Millisecond,
 		StopTimeout:     2 * time.Second,
 		WASMCache:       testWASMCache,
-	}, specs)
+	}
+	if configure != nil {
+		configure(&cfg)
+	}
+	rt, err := New(cfg, specs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,4 +166,54 @@ func TestHandover(t *testing.T) {
 	eventually(t, "the adopted process to stop", func() bool {
 		return errors.Is(syscall.Kill(int(pid.(uint64)), 0), syscall.ESRCH)
 	})
+}
+
+// TestHandoverDropsEndedSessions hands over rooms whose players include
+// sessions that ended while the old runtime froze, so the new core did
+// not take them back: they leave their rooms through the usual path, the
+// game told and the owner passed on, and a room left with no one closes.
+func TestHandoverDropsEndedSessions(t *testing.T) {
+	dir := socketDir(t)
+	spec := spawnSpec(dir, 1, "probe", 0)
+	old := startRuntime(t, spec)
+	ada, bob, cy := old.player(t, "ada"), old.player(t, "bob"), old.player(t, "cy")
+
+	shared := bob.createRoom(1, nil)
+	ada.join(bus.Room(shared))
+	wantReply(t, bob.request(bus.Server, contract.ClientSetUserVars, map[string]any{"vars": map[string]any{"rank": uint64(3)}}))
+	ada.expect(contract.ClientUserVarsChanged)
+	alone := cy.createRoom(1, nil)
+
+	h := old.rt.Freeze()
+	old.stop()
+
+	ended := map[string]bool{"bob": true, "cy": true}
+	next := adoptRuntimeWith(t, h, old.reg, func(c *Config) {
+		c.SessionLive = func(s string) bool { return !ended[s] }
+	}, spec)
+	ada = next.player(t, "ada")
+	next.run(t)
+
+	if left := ada.expect("left"); left.Body != "bob" {
+		t.Fatalf("left %v, want bob", left.Body)
+	}
+	info := wantReply(t, ada.request(bus.Room(shared), contract.ClientRoomInfo, nil)).(map[string]any)
+	wantMembers := []any{map[string]any{"player": "ada", "vars": map[string]any{}}}
+	if info["owner"] != "ada" || !reflect.DeepEqual(info["members"], wantMembers) {
+		t.Fatalf("room info %v", info)
+	}
+	if got, ok := next.reg.Get(shared); !ok || got.Players != 1 {
+		t.Fatalf("registry has %+v, %v", got, ok)
+	}
+	eventually(t, "the room left empty to close", func() bool {
+		_, ok := next.reg.Get(alone)
+		return !ok
+	})
+	next.rt.mu.Lock()
+	users := len(next.rt.users)
+	_, kept := next.rt.users["bob"]
+	next.rt.mu.Unlock()
+	if kept {
+		t.Fatalf("the ended session's user variables were taken over (%d users)", users)
+	}
 }

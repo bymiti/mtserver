@@ -273,6 +273,12 @@ func (rt *Runtime) Run(ctx context.Context) {
 	rt.closeWASM()
 }
 
+// sessionLive reports whether a client session is still live, as far as
+// the runtime can tell.
+func (rt *Runtime) sessionLive(session string) bool {
+	return rt.cfg.SessionLive == nil || rt.cfg.SessionLive(session)
+}
+
 // SessionEnded takes the player of an ended client session out of every
 // room it was in. A session that is only dropped, and may still resume,
 // has not ended.

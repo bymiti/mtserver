@@ -219,7 +219,9 @@ func (r *room) freeze(out chan<- roomState, batch *tickBatch, ticks uint64) {
 func (rt *Runtime) Adopt(ctx context.Context, h *Handover) error {
 	rt.mu.Lock()
 	for id, u := range h.users {
-		rt.users[id] = &user{vars: u.vars, admin: u.admin}
+		if rt.sessionLive(id) {
+			rt.users[id] = &user{vars: u.vars, admin: u.admin}
+		}
 	}
 	rt.mu.Unlock()
 	for _, gs := range h.games {
@@ -387,6 +389,15 @@ func (g *game) restoreRoom(v *version, conn *gameConn, st roomState) {
 	g.mu.Unlock()
 	g.rt.cfg.Registry.Add(registry.Room{ID: st.id, Game: g.name, Version: info.version, Location: v.location()})
 	g.rt.cfg.Registry.SetPlayers(st.id, len(st.members))
+	// A session that ended while the old core froze, or that this core
+	// did not take back, left no one to take its player out. The room is
+	// registered first, so a session that ends from here on is taken out
+	// by SessionEnded instead; leaving twice is harmless.
+	for _, m := range st.members {
+		if !g.rt.sessionLive(m) {
+			r.events.push(playerGone{session: m})
+		}
+	}
 	go func() {
 		defer g.work.Done()
 		r.run()

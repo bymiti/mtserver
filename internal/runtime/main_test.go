@@ -42,6 +42,10 @@ func TestMain(m *testing.M) {
 	goleak.VerifyTestMain(m)
 }
 
+// slowCreate is how long the probe game takes to accept a room created
+// with the options "slow".
+const slowCreate = 500 * time.Millisecond
+
 // probeGame is a small real game whose rooms exercise every event and host
 // call on request.
 type probeGame struct {
@@ -54,8 +58,11 @@ func (g *probeGame) Info() sdk.Info {
 }
 
 func (g *probeGame) NewRoom(r *sdk.Room, options any) (sdk.RoomHandler, error) {
-	if options == "refuse" {
+	switch options {
+	case "refuse":
 		return nil, sdk.Errorf(sdk.CodeForbidden, "refused")
+	case "slow":
+		time.Sleep(slowCreate)
 	}
 	return &probeRoom{r: r}, nil
 }
@@ -93,6 +100,10 @@ func (p *probeRoom) Message(player, name string, body any) (any, error) {
 		return nil, sdk.Errorf(sdk.CodeBadRequest, "failed on purpose")
 	case "pid":
 		return uint64(os.Getpid()), nil
+	case "sleep":
+		ms, _ := args["ms"].(uint64)
+		time.Sleep(time.Duration(ms) * time.Millisecond)
+		return nil, nil
 	case "timer":
 		ms, _ := args["ms"].(uint64)
 		id, err := p.r.SetTimer("t", time.Duration(ms)*time.Millisecond)
@@ -160,16 +171,26 @@ func spawnSpec(dir string, id uint64, name string, tick time.Duration) Spec {
 
 func startRuntime(t *testing.T, specs ...Spec) *testEnv {
 	t.Helper()
+	return startRuntimeWith(t, nil, specs...)
+}
+
+// startRuntimeWith starts a runtime whose config configure may change.
+func startRuntimeWith(t *testing.T, configure func(*Config), specs ...Spec) *testEnv {
+	t.Helper()
 	b := bus.NewLocal()
 	reg := registry.New(nil, 0, nil)
-	rt, err := New(Config{
+	cfg := Config{
 		Bus: b, Registry: reg,
 		Logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
 		CallTimeout:     5 * time.Second,
 		RestartDelay:    50 * time.Millisecond,
 		MaxRestartDelay: 200 * time.Millisecond,
 		StopTimeout:     2 * time.Second,
-	}, specs)
+	}
+	if configure != nil {
+		configure(&cfg)
+	}
+	rt, err := New(cfg, specs)
 	if err != nil {
 		t.Fatal(err)
 	}

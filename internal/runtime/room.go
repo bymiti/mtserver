@@ -209,10 +209,20 @@ func (r *room) event(ev any) *closeRoom {
 // join asks the game to let session's player in. The player is a member
 // while the game decides, so what the game sends it meanwhile arrives, and
 // stops being one if the game refuses.
+//
+// A session that ended before its join came here is refused. It is checked
+// after becoming a member: a session that ends after the check is then a
+// member when SessionEnded looks, and leaves through playerGone.
 func (r *room) join(session string) (any, *protocol.ErrorBody) {
 	r.mu.Lock()
 	r.members[session] = struct{}{}
 	r.mu.Unlock()
+	if live := r.g.rt.cfg.SessionLive; live != nil && !live(session) {
+		r.mu.Lock()
+		delete(r.members, session)
+		r.mu.Unlock()
+		return nil, &protocol.ErrorBody{Code: protocol.CodeNotFound, Text: "the session has ended"}
+	}
 	joined, err := r.call(contract.PlayerJoined, map[string]any{"player": session})
 	r.mu.Lock()
 	if err != nil {

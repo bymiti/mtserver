@@ -60,6 +60,11 @@ type Config struct {
 	Logger *slog.Logger
 	// StoreSocket is the store API socket path handed to spawned games.
 	StoreSocket string
+	// SessionLive, when set, reports whether a client session is still
+	// live. A player joins a room only while its session is, so a session
+	// that ends while its join waits does not stay in the room. It must
+	// report a session as ended before SessionEnded is called for it.
+	SessionLive func(session string) bool
 
 	// CallTimeout bounds the wait for a game's answer to an event.
 	CallTimeout time.Duration

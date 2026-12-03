@@ -244,6 +244,14 @@ func (s *Server) lookupSession(id string) *session {
 	return s.sessions[id]
 }
 
+// SessionLive reports whether session id is live on this server. A
+// session leaves before Config.SessionEnded is called for it, so a caller
+// that records the session first and then finds it live will hear of its
+// end.
+func (s *Server) SessionLive(id string) bool {
+	return s.lookupSession(id) != nil
+}
+
 func (s *Server) removeSession(ss *session) {
 	s.mu.Lock()
 	if s.sessions[ss.id] == ss {

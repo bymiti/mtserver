@@ -81,8 +81,9 @@ share one contract:
 
 - **Events in:** player joined or left, player message, tick, timer, room
   created or closing.
-- **Host calls out:** send, broadcast, store read and write, set timer, log,
-  close room.
+- **Host calls out:** send, broadcast, set timer, log, close room.
+- **Store:** a game reads and writes its data through the store API; a game
+  process reaches it on its own socket, apart from the game's connection.
 - **Encoding:** messages use gopherserver's own binary encoding
   ([protocol.md](protocol.md)), so an SDK for any language is a thin layer
   over it.

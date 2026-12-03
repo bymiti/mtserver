@@ -110,9 +110,8 @@ func (c *conn) resume(m protocol.Message) (*session, uint64, *fatal) {
 	}
 	sess := c.srv.lookupSession(r.Session)
 	if sess == nil {
-		// Without the session's messages this server cannot resume it, so
-		// its token is of no further use.
-		c.srv.deleteToken(r.Session)
+		// The token, if Redis still has one, is left to expire: deleting it
+		// here would let anyone remove sessions by ID without their token.
 		return nil, 0, fail(protocol.CodeResumeRejected, "unknown or expired session")
 	}
 	if err := sess.checkResume(r.LastReceived); err != nil {

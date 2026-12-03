@@ -69,8 +69,7 @@ func (s *Server) serveConn(t transport.Conn) {
 	c.ready = true
 	c.mu.Unlock()
 	go c.writeLoop(sess, after)
-	// The first pass replays what the session holds after a resume, and
-	// acts on a shutdown that began during the handshake.
+	// The first pass replays what the session holds after a resume.
 	c.wake()
 
 	if f := c.readLoop(sess); f != nil {
@@ -126,7 +125,8 @@ func (c *conn) closeWith(payload []byte) {
 	ready := c.ready
 	c.mu.Unlock()
 	if !ready {
-		return // serveConn passes it to the writer once the handshake ends
+		c.kill() // nothing was promised to a client still in its handshake
+		return
 	}
 	c.wake()
 }
@@ -271,13 +271,20 @@ func (c *conn) handle(sess *session, m protocol.Message) (done bool, f *fatal) {
 		}
 		return false, nil
 	case protocol.KindBye:
-		if _, err := protocol.ParseBye(m); err != nil {
+		bye, err := protocol.ParseBye(m)
+		if err != nil {
 			return false, fail(protocol.CodeBadFrame, err.Error())
 		}
-		sess.end("")
+		if !bye.Resume {
+			sess.endFrom(c, "")
+		}
 		return true, nil
 	case protocol.KindRequest, protocol.KindReply, protocol.KindMessage, protocol.KindError:
-		if err := sess.received(m.ID); err != nil {
+		err := sess.received(c, m.ID)
+		if errors.Is(err, errReplaced) {
+			return true, nil
+		}
+		if err != nil {
 			return false, fail(protocol.CodeProtocolViolation, err.Error())
 		}
 		c.route(sess, m)

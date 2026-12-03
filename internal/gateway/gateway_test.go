@@ -64,6 +64,7 @@ func TestDropAndResume(t *testing.T) {
 			if err := c.Drop(); err != nil {
 				t.Fatal(err)
 			}
+			e.waitDetached(t, session)
 			e.pushFromRoom(t, session, "while_away", uint64(42))
 
 			resumed, err := c.Resume(ctx)
@@ -144,6 +145,47 @@ func TestResumeRejected(t *testing.T) {
 		// A failed guess does not burn the real token.
 		if _, err := c.Resume(ctx); err != nil {
 			t.Fatalf("resume with the real token: %v", err)
+		}
+	})
+
+	t.Run("stale acknowledgement", func(t *testing.T) {
+		c := connect(t, testclient.TCP(e.tcp))
+		call(t, c, "echo", 1)
+		call(t, c, "echo", 2)
+		if err := c.Ping(ctx); err != nil { // acknowledges both replies
+			t.Fatal(err)
+		}
+		if m, err := c.Next(ctx); err != nil || m.Kind != protocol.KindPong {
+			t.Fatalf("pong: %+v, %v", m, err)
+		}
+		_ = c.Drop()
+		e.waitDetached(t, c.Session())
+		// A resume that claims fewer messages than were acknowledged cannot
+		// be served: the server no longer holds the ones in between.
+		conn := rawConn(t, testclient.TCP(e.tcp))
+		resume, err := protocol.Resume{
+			Versions: []uint64{1}, MaxFrame: 4096, Session: c.Session(),
+			Token: c.Token(), LastReceived: 1,
+		}.Message()
+		if err != nil {
+			t.Fatal(err)
+		}
+		sendRaw(t, conn, resume)
+		readFatal(t, conn, protocol.CodeResumeRejected)
+	})
+
+	t.Run("bye with resume keeps the session", func(t *testing.T) {
+		c := connect(t, testclient.TCP(e.tcp))
+		bye, err := protocol.Bye{Resume: true}.Message()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.SendRaw(ctx, bye); err != nil {
+			t.Fatal(err)
+		}
+		e.waitDetached(t, c.Session())
+		if _, err := c.Resume(ctx); err != nil {
+			t.Fatalf("resume after a bye that kept the session: %v", err)
 		}
 	})
 
@@ -408,4 +450,49 @@ func TestReplayLimitEndsSession(t *testing.T) {
 		ttl, err := e.store.TTL(ctx, c.Session())
 		return err == nil && ttl < 0
 	})
+}
+
+// TestClientReplaysAfterResume sends a request on a connection that is
+// already gone; the client resends it after resuming and gets its reply.
+func TestClientReplaysAfterResume(t *testing.T) {
+	for _, name := range []string{"tcp", "websocket"} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t, nil)
+			ctx := testContext(t)
+			c := connect(t, e.dialers()[name])
+			call(t, c, "echo", "first")
+			_ = c.Drop()
+			e.waitDetached(t, c.Session())
+
+			id, _ := c.Request(ctx, roomTarget, "echo", "lost in transit") // fails: the connection is closed
+			resumed, err := c.Resume(ctx)
+			if err != nil {
+				t.Fatalf("resume: %v", err)
+			}
+			if resumed.LastReceived != 1 {
+				t.Fatalf("server last received %d, want 1", resumed.LastReceived)
+			}
+			m, err := c.NextSession(ctx)
+			if err != nil || m.Kind != protocol.KindReply || m.ReplyTo != id || m.Body != "lost in transit" {
+				t.Fatalf("reply to the resent request: %+v, %v", m, err)
+			}
+		})
+	}
+}
+
+// TestLargeFrames echoes a body well past small WebSocket message limits
+// over both transports.
+func TestLargeFrames(t *testing.T) {
+	e := newEnv(t, nil)
+	body := bytes.Repeat([]byte("gopher"), 100_000) // 600 KB, under the 1 MiB frame limit
+	for name, dial := range e.dialers() {
+		t.Run(name, func(t *testing.T) {
+			c := connect(t, dial)
+			m := call(t, c, "echo", body)
+			got, ok := m.Body.([]byte)
+			if m.Kind != protocol.KindReply || !ok || !bytes.Equal(got, body) {
+				t.Fatalf("echo of %d bytes came back as a %s of %T", len(body), m.Kind, m.Body)
+			}
+		})
+	}
 }

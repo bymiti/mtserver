@@ -238,6 +238,12 @@ func (c *Client) Ping(ctx context.Context) error {
 	return writeMessage(ctx, c.conn, protocol.Heartbeat{LastReceived: c.lastRecv}.Ping())
 }
 
+// SendRaw sends m as it is, without numbering or keeping it for replay.
+// Tests use it for control messages the client has no method for.
+func (c *Client) SendRaw(ctx context.Context, m protocol.Message) error {
+	return writeMessage(ctx, c.conn, m)
+}
+
 // Bye ends the session and closes the connection.
 func (c *Client) Bye(ctx context.Context) error {
 	bye, err := protocol.Bye{}.Message()

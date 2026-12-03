@@ -10,8 +10,13 @@ import (
 	"github.com/goforgames/gopherserver/internal/protocol"
 )
 
-// errSessionEnded reports a session that has ended.
-var errSessionEnded = errors.New("gateway: session ended")
+// Errors for work on a session that has moved on.
+var (
+	// errSessionEnded reports a session that has ended.
+	errSessionEnded = errors.New("gateway: session ended")
+	// errReplaced reports a connection that a resume replaced.
+	errReplaced = errors.New("gateway: connection replaced by a resume")
+)
 
 // sent is one session message waiting for the client's acknowledgement.
 type sent struct {
@@ -89,11 +94,16 @@ func (s *session) sendError(replyTo uint64, target protocol.Target, e protocol.E
 	}
 }
 
-// received records session message id from the client. IDs must arrive in
-// order, one higher each time.
-func (s *session) received(id uint64) error {
+// received records session message id from the client on c. IDs must
+// arrive in order, one higher each time. It fails with errReplaced when c
+// is no longer the session's connection, so a replaced connection cannot
+// move the count a resume already reported.
+func (s *session) received(c *conn, id uint64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.conn != c {
+		return errReplaced
+	}
 	if id != s.lastRecv+1 {
 		return fmt.Errorf("message ID %d, want %d", id, s.lastRecv+1)
 	}
@@ -164,7 +174,11 @@ func (s *session) checkResumeLocked(lastReceived uint64) error {
 	if lastReceived > s.lastSent {
 		return fmt.Errorf("client claims ID %d, but only %d were sent", lastReceived, s.lastSent)
 	}
-	if len(s.unacked) > 0 && s.unacked[0].id > lastReceived+1 {
+	firstHeld := s.lastSent + 1
+	if len(s.unacked) > 0 {
+		firstHeld = s.unacked[0].id
+	}
+	if lastReceived+1 < firstHeld {
 		return fmt.Errorf("messages after %d are no longer held", lastReceived)
 	}
 	return nil
@@ -225,10 +239,14 @@ func (s *session) expire() {
 
 // end ends the session: its token stops working and its connection, if any,
 // gets a bye with reason that says not to resume. An empty reason closes
-// the connection without a bye, for a client that said bye itself.
-func (s *session) end(reason string) {
+// the connection without a bye.
+func (s *session) end(reason string) { s.endFrom(nil, reason) }
+
+// endFrom ends the session as end does, but only while from is its
+// connection; nil means any.
+func (s *session) endFrom(from *conn, reason string) {
 	s.mu.Lock()
-	if s.ended {
+	if s.ended || (from != nil && s.conn != from) {
 		s.mu.Unlock()
 		return
 	}

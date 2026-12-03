@@ -185,3 +185,18 @@ func eventually(t *testing.T, what string, cond func() bool) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+// waitDetached waits until the server has noticed that the session's
+// connection dropped.
+func (e *env) waitDetached(t *testing.T, session string) {
+	t.Helper()
+	eventually(t, "the session to be detached", func() bool {
+		ss := e.srv.lookupSession(session)
+		if ss == nil {
+			return false
+		}
+		ss.mu.Lock()
+		defer ss.mu.Unlock()
+		return ss.conn == nil
+	})
+}

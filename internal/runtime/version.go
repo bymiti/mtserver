@@ -48,6 +48,10 @@ type version struct {
 	refs     int      // rooms on the version and room creations under way
 	draining bool     // a newer version took over; unloads once refs is 0
 	handover bool     // stopping for a core that takes over
+	// loading means LoadVersion has not yet made the version current. A
+	// handover leaves such a version out and stops it, so LoadVersion
+	// reports it failed with ErrClosing.
+	loading bool
 }
 
 // adoption is a game process connection taken over from another core.

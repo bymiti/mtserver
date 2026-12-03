@@ -97,7 +97,9 @@ func (rt *Runtime) Freeze() *Handover {
 func (g *game) freeze() gameState {
 	g.mu.Lock()
 	for _, v := range g.versions {
-		v.handover = true
+		// A version still loading is not handed over: it stops, and
+		// LoadVersion reports that it did not load.
+		v.handover = !v.loading
 	}
 	rooms := g.roomsLocked()
 	g.mu.Unlock()
@@ -132,6 +134,10 @@ func (g *game) freeze() gameState {
 	for _, v := range versions {
 		v.stop() // a game process detaches and keeps running
 		g.mu.Lock()
+		if v.loading {
+			g.mu.Unlock()
+			continue
+		}
 		vs := versionState{n: v.n, spec: v.spec, draining: v.draining}
 		if v.proc != nil {
 			vs.pid = v.proc.pid()

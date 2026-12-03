@@ -155,3 +155,45 @@ func TestVersionUpdate(t *testing.T) {
 		}
 	})
 }
+
+// TestLoadVersionDuringHandover freezes the runtime while a version is
+// still loading: the load reports ErrClosing, the handover leaves the
+// version out, and its process stops rather than running on unused.
+func TestLoadVersionDuringHandover(t *testing.T) {
+	dir := socketDir(t)
+	spec := spawnSpec(dir, 1, "probe", 0)
+	e := startRuntimeWith(t, func(c *Config) { c.StoreSocket = filepath.Join(dir, "store.sock") }, spec)
+	ada := e.player(t, "ada")
+	room := ada.createRoom(1, nil)
+	pid := wantReply(t, ada.request(bus.Room(room), "pid", nil)).(uint64)
+	t.Cleanup(func() { _ = syscall.Kill(int(pid), syscall.SIGKILL) }) // detached by the freeze
+
+	// The new version takes a second to start listening.
+	slow := spec
+	slow.Socket = ""
+	slow.Command, slow.Args = "/bin/sh", []string{"-c", `sleep 1; exec "$0"`, spec.Command}
+	loaded := make(chan error, 1)
+	go func() {
+		_, err := e.rt.LoadVersion(context.Background(), 1, slow)
+		loaded <- err
+	}()
+	eventually(t, "the version to start loading", func() bool { return len(versionsOf(t, e, 1)) == 2 })
+
+	h := e.rt.Freeze()
+	select {
+	case err := <-loaded:
+		if !errors.Is(err, ErrClosing) {
+			t.Fatalf("LoadVersion: %v, want ErrClosing", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("LoadVersion did not return")
+	}
+	if len(h.games) != 1 || len(h.games[0].versions) != 1 || h.games[0].versions[0].n != 1 || h.games[0].current != 1 {
+		t.Fatalf("handed over %+v", h.games)
+	}
+	time.Sleep(1500 * time.Millisecond) // past when the process would listen
+	if _, err := socketOwner(context.Background(), filepath.Join(dir, "game-1-2.sock")); err == nil {
+		t.Fatal("the version left out of the handover still runs")
+	}
+	e.stop()
+}

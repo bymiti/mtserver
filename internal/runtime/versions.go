@@ -129,7 +129,7 @@ func (rt *Runtime) LoadVersion(ctx context.Context, id uint64, spec Spec) (Versi
 		spec.Socket = filepath.Join(filepath.Dir(rt.cfg.StoreSocket), fmt.Sprintf("game-%d-%d.sock", g.id, g.lastN+1))
 	}
 	v := g.addVersionLocked(spec)
-	v.strict = true
+	v.strict, v.loading = true, true
 	g.mu.Unlock()
 	v.log.Info("loading game version", "location", v.location())
 	v.start()
@@ -146,26 +146,32 @@ func (rt *Runtime) LoadVersion(ctx context.Context, id uint64, spec Spec) (Versi
 	case <-ctx.Done():
 		err = ctx.Err()
 	}
-	if err != nil {
-		v.stop()
-		return VersionStatus{}, fmt.Errorf("runtime: loading a version of %s: %w", g.name, err)
-	}
-
+	// Whether the version goes live is decided in one g.mu section: a
+	// handover or shutdown that has begun has made the game closing, and
+	// leaves out and stops a version still loading.
 	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.closing {
+	closing := g.closing
+	if err == nil && !closing {
+		v.loading = false
+		old := g.current
+		g.current = v
+		if old != nil {
+			old.draining = true
+			old.log.Info("game version draining", "next", v.n)
+			if old.refs == 0 {
+				old.cancel()
+			}
+		}
+		st := g.statusLocked(v)
+		g.mu.Unlock()
+		return st, nil
+	}
+	g.mu.Unlock()
+	v.stop()
+	if closing {
 		return VersionStatus{}, ErrClosing
 	}
-	old := g.current
-	g.current = v
-	if old != nil {
-		old.draining = true
-		old.log.Info("game version draining", "next", v.n)
-		if old.refs == 0 {
-			old.cancel()
-		}
-	}
-	return g.statusLocked(v), nil
+	return VersionStatus{}, fmt.Errorf("runtime: loading a version of %s: %w", g.name, err)
 }
 
 // UnloadVersion unloads version n of game id now: its rooms close,

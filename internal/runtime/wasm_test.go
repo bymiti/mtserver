@@ -100,12 +100,38 @@ func buildTestModule(t *testing.T, m *testModule, name string) string {
 			m.err = errors.New(err.Error() + "\n" + string(out))
 			return
 		}
+		if m.err = warmTestWASMCache(path); m.err != nil {
+			return
+		}
 		m.path = path
 	})
 	if m.err != nil {
 		t.Fatalf("building %s as WASM: %v", name, m.err)
 	}
 	return m.path
+}
+
+// warmTestWASMCache compiles the module at path into testWASMCache, on an
+// engine configured as a runtime's, so its runtimes find the machine code
+// there. Compiling takes seconds, ten times longer under the race detector,
+// and is paid here, once per test binary, rather than by whichever test
+// first waits for the game to come up.
+func warmTestWASMCache(path string) error {
+	code, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	engine, err := newWASMEngine(ctx, testWASMCache)
+	if err != nil {
+		return err
+	}
+	defer engine.close()
+	compiled, err := engine.r.CompileModule(ctx, code)
+	if err != nil {
+		return err
+	}
+	return compiled.Close(ctx)
 }
 
 func removeTestModules() {

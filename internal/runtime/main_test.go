@@ -59,7 +59,8 @@ func TestMain(m *testing.M) {
 }
 
 // testWASMCache is shared by the tests' runtimes, so each WASM module is
-// compiled once per test binary rather than once per runtime.
+// compiled once per test binary rather than once per runtime. A test
+// module is compiled into it when it is built (see warmTestWASMCache).
 var testWASMCache wazero.CompilationCache
 
 // testEnv is a running runtime on an in-process bus.

@@ -113,6 +113,7 @@ func (v *version) run() {
 			v.adopted = nil
 		} else {
 			if v.spec.spawned() {
+				reclaim(ctx, v.spec.Socket, v.cfg().StopTimeout, v.log)
 				if proc, err = startProcess(v.spec, v.cfg().StoreSocket); err != nil {
 					v.log.Error("game process did not start", "err", err)
 				} else {

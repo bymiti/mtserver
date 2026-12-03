@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"syscall"
@@ -14,6 +15,10 @@ import (
 // adoptedPoll is how often the runtime checks whether a game process it
 // adopted from another core is still running.
 const adoptedPoll = 100 * time.Millisecond
+
+// reclaimKillWait bounds the wait for a game process left behind to let
+// go of its socket once it has been killed.
+const reclaimKillWait = 2 * time.Second
 
 // process is a game process the runtime runs: one it started, or one a
 // core that handed over to it had started.
@@ -89,5 +94,58 @@ func (p *process) stop(timeout time.Duration) {
 	case <-t.C:
 		_ = p.p.Kill()
 		<-p.exited
+	}
+}
+
+// reclaim stops a game process that an earlier core started on socket and
+// left running when it died without handing over. Such a process still
+// listens there, so a process started in its place could not, and it
+// still holds whatever its lost connection left it. It is found through
+// the socket, which only the core's started games listen on, so a
+// recycled process ID cannot point at another process. It gets SIGTERM,
+// and SIGKILL once stopTimeout has passed; reclaim returns once nothing
+// answers on the socket, or the wait for that runs out. A socket nobody
+// answers on, or whose owner cannot be found, is left alone.
+func reclaim(ctx context.Context, socket string, stopTimeout time.Duration, log *slog.Logger) {
+	pid, err := socketOwner(ctx, socket)
+	if err != nil || pid == os.Getpid() {
+		return
+	}
+	p, err := os.FindProcess(pid)
+	if err != nil {
+		return
+	}
+	log.Warn("stopping a game process an earlier core left running", "socket", socket, "pid", pid)
+	_ = p.Signal(syscall.SIGTERM)
+	if socketReleased(ctx, socket, pid, stopTimeout) {
+		return
+	}
+	log.Warn("the game process left running did not stop; killing it", "pid", pid)
+	_ = p.Kill()
+	if !socketReleased(ctx, socket, pid, reclaimKillWait) {
+		log.Error("the game process left running still holds its socket", "socket", socket, "pid", pid)
+	}
+}
+
+// socketReleased waits until process pid no longer answers on socket, for
+// at most d, and reports whether it stopped. It watches the socket rather
+// than the process, which may stay a zombie until whoever inherited it
+// reaps it.
+func socketReleased(ctx context.Context, socket string, pid int, d time.Duration) bool {
+	deadline := time.Now().Add(d)
+	for {
+		if owner, err := socketOwner(ctx, socket); err != nil || owner != pid {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		t := time.NewTimer(50 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return false
+		case <-t.C:
+		}
 	}
 }

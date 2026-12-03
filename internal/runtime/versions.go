@@ -113,6 +113,13 @@ func (rt *Runtime) LoadVersion(ctx context.Context, id uint64, spec Spec) (Versi
 		return VersionStatus{}, errors.New("runtime: a started game process needs the store socket")
 	}
 
+	// A version's socket may be one an earlier core's process still holds
+	// until the game has stopped those.
+	select {
+	case <-g.reclaimed:
+	case <-ctx.Done():
+		return VersionStatus{}, ctx.Err()
+	}
 	g.mu.Lock()
 	if g.closing {
 		g.mu.Unlock()

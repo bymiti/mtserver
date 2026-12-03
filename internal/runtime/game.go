@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,6 +34,9 @@ type game struct {
 	log     *slog.Logger
 	sub     bus.Subscription
 	busDone chan struct{} // closed once serveBus has returned
+	// reclaimed closes once run has stopped the game processes earlier
+	// cores left running for versions this runtime does not run.
+	reclaimed chan struct{}
 
 	mu       sync.Mutex
 	versions []*version // loaded versions, oldest first
@@ -55,6 +60,8 @@ func newGame(rt *Runtime, spec Spec) (*game, error) {
 		sub:     sub,
 		busDone: make(chan struct{}),
 		rooms:   make(map[uint64]*room),
+
+		reclaimed: make(chan struct{}),
 	}
 	v := g.addVersionLocked(spec)
 	g.current = v
@@ -73,6 +80,8 @@ func (g *game) addVersionLocked(spec Spec) *version {
 // run keeps the game's versions running until ctx ends, then closes the
 // game's rooms, telling the game, and stops its versions.
 func (g *game) run(ctx context.Context) {
+	g.reclaimStrays(ctx)
+	close(g.reclaimed)
 	g.mu.Lock()
 	versions := slices.Clone(g.versions)
 	g.mu.Unlock()
@@ -82,6 +91,35 @@ func (g *game) run(ctx context.Context) {
 	<-ctx.Done()
 	g.closeRooms()
 	g.stopVersions()
+}
+
+// reclaimStrays stops the game processes that earlier cores started for
+// versions of the game loaded through the admin API, at
+// game-<id>-<n>.sock beside the store socket, and left running when they
+// died without handing over. A socket a loaded version runs on is left
+// alone.
+func (g *game) reclaimStrays(ctx context.Context) {
+	if g.rt.cfg.StoreSocket == "" {
+		return
+	}
+	prefix := fmt.Sprintf("game-%d-", g.id)
+	paths, err := filepath.Glob(filepath.Join(filepath.Dir(g.rt.cfg.StoreSocket), prefix+"*.sock"))
+	if err != nil {
+		return
+	}
+	g.mu.Lock()
+	used := make(map[string]bool, len(g.versions))
+	for _, v := range g.versions {
+		used[v.spec.Socket] = true
+	}
+	g.mu.Unlock()
+	for _, p := range paths {
+		n := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(p), prefix), ".sock")
+		if _, err := strconv.ParseUint(n, 10, 64); err != nil || used[p] {
+			continue
+		}
+		reclaim(ctx, p, g.rt.cfg.StopTimeout, g.log)
+	}
 }
 
 // stopVersions stops every loaded version and waits for them. No version

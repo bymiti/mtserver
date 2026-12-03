@@ -1,41 +1,35 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/goforgames/gopherserver/internal/store"
 	"github.com/goforgames/gopherserver/internal/storeapi"
+	"github.com/goforgames/gopherserver/internal/testclient"
 )
 
-// lockedBuffer collects a process's output while it runs.
-type lockedBuffer struct {
-	mu sync.Mutex
-	b  bytes.Buffer
-}
+// outputFile collects a process's output in a file, which the game
+// processes it starts write to as well. Unlike a pipe, it stays writable
+// after the process dies, as a log file or journal would.
+type outputFile struct{ path string }
 
-func (l *lockedBuffer) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.b.Write(p)
-}
-
-func (l *lockedBuffer) String() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.b.String()
+func (o *outputFile) String() string {
+	b, _ := os.ReadFile(o.path)
+	return string(b)
 }
 
 // buildServer builds the gopherserver binary into dir.
@@ -57,15 +51,15 @@ func buildServer(t *testing.T, dir string) string {
 // serverProcess is the gopherserver binary running as a child process.
 type serverProcess struct {
 	cmd  *exec.Cmd
-	out  *lockedBuffer
+	out  *outputFile
 	done chan struct{} // closed once the process has exited and been reaped
 	err  error         // Wait's result, set before done is closed
 }
 
-// startServer runs bin with the test stores and the store socket at sock,
-// and waits until the store API answers. The process is killed when the
-// test ends if it is still running.
-func startServer(t *testing.T, bin, sock, pgURL, redisURL string) *serverProcess {
+// startServer runs bin with the test stores, the store socket at sock and
+// the extra environment, and waits until the store API answers. The
+// process is killed when the test ends if it is still running.
+func startServer(t *testing.T, bin, sock, pgURL, redisURL string, extra ...string) *serverProcess {
 	t.Helper()
 	var env []string
 	for _, kv := range os.Environ() {
@@ -81,11 +75,17 @@ func startServer(t *testing.T, bin, sock, pgURL, redisURL string) *serverProcess
 		envUDPAddr+"=127.0.0.1:0",
 		envStoreSocket+"="+sock,
 	)
-	p := &serverProcess{out: &lockedBuffer{}, done: make(chan struct{})}
+	env = append(env, extra...)
+	f, err := os.CreateTemp(filepath.Dir(sock), "out-*.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	p := &serverProcess{out: &outputFile{path: f.Name()}, done: make(chan struct{})}
 	p.cmd = exec.CommandContext(context.Background(), bin) // stopped by the test, by signal
 	p.cmd.Env = env
-	p.cmd.Stdout = p.out
-	p.cmd.Stderr = p.out
+	p.cmd.Stdout = f
+	p.cmd.Stderr = f
 	if err := p.cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -252,4 +252,91 @@ func TestStoreWriteSurvivesKill(t *testing.T) {
 	if _, err := os.Lstat(sock); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("socket left after a clean stop: %v", err)
 	}
+}
+
+// addrs waits for the server's start line and returns its TCP and admin
+// addresses.
+func (p *serverProcess) addrs(t *testing.T) (tcp, admin string) {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		if m := startedLine.FindStringSubmatch(p.out.String()); m != nil {
+			return m[1], m[4]
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no start line in\n%s", p.out)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// TestGameServedAfterCoreKill kills a core with SIGKILL in the middle of
+// a match on a game process it started, with a second version of the game
+// loaded through the admin API. The kill leaves both processes running.
+// A core started again stops them, starts the configured game afresh and
+// serves it, so a new match plays to the end.
+func TestGameServedAfterCoreKill(t *testing.T) {
+	pgURL := os.Getenv("GOPHERSERVER_TEST_POSTGRES_URL")
+	redisURL := os.Getenv("GOPHERSERVER_TEST_REDIS_URL")
+	if pgURL == "" || redisURL == "" {
+		t.Skip("GOPHERSERVER_TEST_POSTGRES_URL and GOPHERSERVER_TEST_REDIS_URL must both be set")
+	}
+	dir, err := os.MkdirTemp("", "gs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	bin := buildServer(t, dir)
+	game := buildTicTacToe(t, dir)
+	nextCmd := filepath.Join(dir, "next.sh")
+	script := "#!/bin/sh\nexec " + strconv.Quote(game) + " -version 1.1.0\n"
+	if err := os.WriteFile(nextCmd, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	nextArgs := []string{game, "-version", "1.1.0"}
+	t.Cleanup(func() {
+		for _, pid := range append(processesOf(t, game), processesOf(t, nextArgs...)...) {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	})
+	matches := deleteMatchesAtEnd(t, pgURL)
+	sock := filepath.Join(dir, "store.sock")
+	env := []string{envGames + "=1:tictactoe:spawn:" + game, envAdminToken + "=" + testAdminToken, envAdminAddr + "=127.0.0.1:0"}
+
+	first := startServer(t, bin, sock, pgURL, redisURL, env...)
+	tcpAddr, admin := first.addrs(t)
+	ada, bob := connectPlayer(t, testclient.TCP(tcpAddr)), connectPlayer(t, testclient.TCP(tcpAddr))
+	room := startMatch(t, spawnedGame, ada, bob)
+	play(t, room, ada, bob, 4, 0)
+	if status, got := adminCall(t, admin, testAdminToken, http.MethodPost, "/games/1/versions", map[string]any{"spawn": nextCmd}); status != http.StatusCreated {
+		t.Fatalf("loading a version: %d %v", status, got)
+	}
+	orphans := append(processesOf(t, game), processesOf(t, nextArgs...)...)
+	if len(orphans) != 2 {
+		t.Fatalf("game processes %v, want two", orphans)
+	}
+	first.kill(t)
+	for _, pid := range orphans {
+		if err := syscall.Kill(pid, 0); err != nil {
+			t.Fatalf("game process %d did not outlive the killed core: %v", pid, err)
+		}
+	}
+
+	second := startServer(t, bin, sock, pgURL, redisURL, env...)
+	tcpAddr, _ = second.addrs(t)
+	cy, dan := connectPlayer(t, testclient.TCP(tcpAddr)), connectPlayer(t, testclient.TCP(tcpAddr))
+	*matches = append(*matches, playStoredMatch(t, spawnedGame, "tictactoe", sock, cy, dan))
+	for _, pid := range orphans {
+		waitFor(t, "a game process left behind to stop", func() bool {
+			return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
+		})
+	}
+	if got := processesOf(t, game); len(got) != 1 || slices.Contains(orphans, got[0]) {
+		t.Fatalf("game processes %v, want one other than %v\n%s", got, orphans, second.out)
+	}
+	if n := strings.Count(second.out.String(), "stopping a game process an earlier core left running"); n != 2 {
+		t.Fatalf("%d game processes reported stopped, want 2\n%s", n, second.out)
+	}
+	second.stop(t)
+	waitFor(t, "the game process to stop", func() bool { return len(processesOf(t, game)) == 0 })
 }

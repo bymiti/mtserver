@@ -1,0 +1,184 @@
+package gateway
+
+import (
+	"context"
+	"errors"
+
+	"github.com/goforgames/gopherserver/internal/protocol"
+	"github.com/goforgames/gopherserver/internal/router"
+)
+
+// dropped is a handshake failure with nothing to tell the client, because
+// the connection is already gone.
+var dropped = &fatal{}
+
+// handshake reads the client's hello or resume and answers it. It returns
+// the session, the ID after which the writer starts sending the session's
+// messages, and a fatal error if the handshake failed. The session is
+// returned even on failure once the connection is attached to it.
+func (c *conn) handshake() (*session, uint64, *fatal) {
+	ctx, cancel := context.WithTimeout(c.ctx, c.srv.cfg.HandshakeTimeout)
+	p, err := c.t.Read(ctx)
+	cancel()
+	if err != nil {
+		var f *fatal
+		if errors.As(readError(err), &f) {
+			return nil, 0, f
+		}
+		return nil, 0, dropped
+	}
+	m, err := protocol.Unmarshal(p)
+	if err != nil {
+		return nil, 0, fail(protocol.CodeBadFrame, err.Error())
+	}
+	switch m.Kind {
+	case protocol.KindHello:
+		return c.hello(m)
+	case protocol.KindResume:
+		return c.resume(m)
+	}
+	return nil, 0, fail(protocol.CodeProtocolViolation, "the first message must be hello or resume")
+}
+
+func negotiate(offered []uint64) (uint64, *fatal) {
+	v, err := protocol.Negotiate(offered, protocol.SupportedVersions)
+	if err != nil {
+		versions := make([]any, len(protocol.SupportedVersions))
+		for i, sv := range protocol.SupportedVersions {
+			versions[i] = sv
+		}
+		return 0, &fatal{
+			code: protocol.CodeUnsupportedVersion, text: err.Error(),
+			details: map[string]any{"versions": versions},
+		}
+	}
+	return v, nil
+}
+
+func (c *conn) welcome(version uint64, sess *session, token []byte) protocol.Welcome {
+	cfg := c.srv.cfg
+	return protocol.Welcome{
+		Version:        version,
+		Session:        sess.id,
+		Token:          token,
+		MaxFrame:       uint64(cfg.MaxFrame),
+		HeartbeatMS:    uint64(cfg.Heartbeat.Milliseconds()),
+		ResumeWindowMS: uint64(cfg.ResumeWindow.Milliseconds()),
+	}
+}
+
+// hello starts a new session.
+func (c *conn) hello(m protocol.Message) (*session, uint64, *fatal) {
+	h, err := protocol.ParseHello(m)
+	if err != nil {
+		return nil, 0, fail(protocol.CodeBadFrame, err.Error())
+	}
+	version, f := negotiate(h.Versions)
+	if f != nil {
+		return nil, 0, f
+	}
+	token := protocol.NewResumeToken()
+	sess, err := c.srv.newSession(int(h.MaxFrame), token)
+	if err != nil {
+		c.srv.cfg.Logger.Error("creating a session", "err", err)
+		return nil, 0, fail(protocol.CodeInternal, "the session could not be created")
+	}
+	if _, _, err := sess.attach(c, 0, int(h.MaxFrame)); err != nil {
+		return nil, 0, fail(protocol.CodeInternal, err.Error())
+	}
+	reply, err := c.welcome(version, sess, token).Message()
+	if err != nil {
+		return sess, 0, fail(protocol.CodeInternal, err.Error())
+	}
+	if !c.writeMessage(reply) {
+		return sess, 0, dropped
+	}
+	c.t.SetLimits(c.srv.cfg.MaxFrame, int(h.MaxFrame))
+	c.srv.cfg.Logger.Debug("session started", "session", sess.id, "remote", c.t.RemoteAddr())
+	return sess, 0, nil
+}
+
+// resume continues an existing session on this connection.
+func (c *conn) resume(m protocol.Message) (*session, uint64, *fatal) {
+	r, err := protocol.ParseResume(m)
+	if err != nil {
+		return nil, 0, fail(protocol.CodeBadFrame, err.Error())
+	}
+	version, f := negotiate(r.Versions)
+	if f != nil {
+		return nil, 0, f
+	}
+	sess := c.srv.lookupSession(r.Session)
+	if sess == nil {
+		// Without the session's messages this server cannot resume it, so
+		// its token is of no further use.
+		c.srv.deleteToken(r.Session)
+		return nil, 0, fail(protocol.CodeResumeRejected, "unknown or expired session")
+	}
+	if err := sess.checkResume(r.LastReceived); err != nil {
+		return nil, 0, fail(protocol.CodeResumeRejected, err.Error())
+	}
+	token := protocol.NewResumeToken()
+	ctx, cancel := c.srv.storeContext()
+	err = c.srv.cfg.Sessions.Rotate(ctx, sess.id, r.Token, token, c.srv.cfg.attachedTTL())
+	cancel()
+	switch {
+	case errors.Is(err, ErrTokenMismatch):
+		return nil, 0, fail(protocol.CodeResumeRejected, "the token does not match")
+	case err != nil:
+		c.srv.cfg.Logger.Error("rotating a session token", "session", sess.id, "err", err)
+		return nil, 0, fail(protocol.CodeInternal, "the session could not be resumed")
+	}
+	old, lastRecv, err := sess.attach(c, r.LastReceived, int(r.MaxFrame))
+	if err != nil {
+		return nil, 0, fail(protocol.CodeResumeRejected, err.Error())
+	}
+	if old != nil {
+		old.kill() // the client moved to this connection before the drop was noticed
+	}
+	reply, err := protocol.Resumed{Welcome: c.welcome(version, sess, token), LastReceived: lastRecv}.Message()
+	if err != nil {
+		return sess, 0, fail(protocol.CodeInternal, err.Error())
+	}
+	if !c.writeMessage(reply) {
+		return sess, 0, dropped
+	}
+	c.t.SetLimits(c.srv.cfg.MaxFrame, int(r.MaxFrame))
+	c.srv.cfg.Logger.Debug("session resumed", "session", sess.id, "remote", c.t.RemoteAddr())
+	return sess, r.LastReceived, nil
+}
+
+func (c *conn) writeMessage(m protocol.Message) bool {
+	payload, err := m.Marshal()
+	if err != nil {
+		return false
+	}
+	return c.write(payload)
+}
+
+// route passes a session message from the client to its room or game, and
+// answers with not_found when nothing is there. The message is already
+// counted as received, so a connection drop does not cut its delivery
+// short; only a room that stays busy past the write timeout does.
+func (c *conn) route(sess *session, m protocol.Message) {
+	ctx, cancel := c.srv.storeContext()
+	err := c.srv.router.FromClient(ctx, sess.id, m)
+	cancel()
+	switch {
+	case err == nil:
+		return
+	case errors.Is(err, router.ErrNotFound):
+		e := protocol.ErrorBody{Code: protocol.CodeNotFound, Text: "no such target"}
+		switch m.Kind {
+		case protocol.KindRequest:
+			sess.sendError(m.ID, m.Target, e)
+		case protocol.KindMessage:
+			sess.sendError(0, m.Target, e)
+		}
+	default:
+		c.srv.cfg.Logger.Warn("routing a client message", "session", sess.id, "err", err)
+		if m.Kind == protocol.KindRequest {
+			sess.sendError(m.ID, m.Target, protocol.ErrorBody{Code: protocol.CodeInternal})
+		}
+	}
+}

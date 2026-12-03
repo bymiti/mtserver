@@ -16,7 +16,7 @@ func FuzzUnmarshal(f *testing.F) {
 		Resumed{Welcome: Welcome{Version: 1, Session: "s", Token: make([]byte, TokenLen), MaxFrame: 65536, HeartbeatMS: 1}}.Message(),
 		Heartbeat{LastReceived: 3}.Ping(),
 		Bye{Reason: "shutdown", Resume: true}.Message(),
-		NewError(0, 1, ErrorBody{Code: CodeNotFound, Text: "no room", Details: uint64(42)}),
+		NewError(2, 1, ErrorBody{Code: CodeNotFound, Text: "no room", Details: uint64(42)}),
 	}
 	for _, m := range seeds {
 		b, err := m.Marshal()

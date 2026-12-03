@@ -114,9 +114,10 @@ A value starts with a one-byte tag:
 - **Map keys** are strings, sorted in ascending byte order, unique.
 - **Nesting:** arrays and maps nest at most 64 deep; the top-level container
   is depth 1.
-- **Counts and lengths** never exceed the bytes left in the input. Every array
-  element and map entry takes at least one byte, so a decoder can reject a
-  forged count before allocating.
+- **Counts and lengths** never exceed the bytes left in the input; every array
+  element and map entry takes at least one byte. A decoder rejects a larger
+  count at once, and does not reserve memory for more than a few elements
+  before it has decoded them, so a forged count cannot drive allocation.
 
 ### Examples
 
@@ -169,7 +170,7 @@ always addressed by ID.
 | 5 | request | either | `id` ≥ 1, `name` not empty, target; `reply_to` 0 |
 | 6 | reply | either | `id` ≥ 1, `reply_to` ≥ 1, target; `name` empty |
 | 7 | message | either | `id` ≥ 1, `name` not empty, target; `reply_to` 0 |
-| 8 | error | either | `id`, `reply_to`, target; `name` empty |
+| 8 | error | either | `id` (≥ 1 when `reply_to` is set), `reply_to`, target; `name` empty |
 | 9 | ping | either | body only |
 | 10 | pong | either | body only |
 | 11 | bye | either | body only |
@@ -180,9 +181,10 @@ and `name` are all zero or empty. Kinds 5 to 8 are **session** messages.
 - A **request** expects exactly one reply or error with `reply_to` set to its
   `id`.
 - A **message** is one-way and gets no answer.
-- An **error** answers a request when `reply_to` is set. An error with `id` 0
-  belongs to the connection, not the session, and is not replayed on resume;
-  handshake failures are sent this way.
+- An **error** answers a request when `reply_to` is set; it is then a session
+  message and has an `id`. An error with `id` 0 belongs to the connection, not
+  the session, and is not replayed on resume; handshake failures are sent
+  this way.
 
 ### Message IDs
 

@@ -82,7 +82,8 @@ type Message struct {
 	Kind Kind
 	// ID numbers session messages from 1, increasing by one per message on
 	// each side of a session. It is 0 for control messages and for an Error
-	// that is not part of the session.
+	// that belongs to the connection rather than the session; an Error that
+	// answers a request is part of the session and needs an ID.
 	ID uint64
 	// ReplyTo is the ID of the Request that a Reply or Error answers.
 	ReplyTo uint64
@@ -138,6 +139,9 @@ func (m *Message) Validate() error {
 	case KindError:
 		if m.Name != "" {
 			return invalid("error has no name")
+		}
+		if m.ReplyTo != 0 && m.ID == 0 {
+			return invalid("an error that answers a request needs an ID")
 		}
 	}
 	return nil

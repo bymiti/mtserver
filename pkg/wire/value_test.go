@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -243,5 +244,30 @@ func TestDecodedBytesDoNotAlias(t *testing.T) {
 	b[2] = 0
 	if got := v.([]byte); got[0] != 0xca {
 		t.Fatalf("decoded bytes alias the input")
+	}
+}
+
+// Nested containers that each claim nearly all remaining bytes must not
+// multiply into a large allocation before the input runs out.
+func TestForgedCountsDoNotDriveAllocation(t *testing.T) {
+	const size = 1 << 20
+	var b []byte
+	for range MaxDepth {
+		b = append(b, TagArray)
+		b = AppendUvarint(b, uint64(size))
+	}
+	b = append(b, bytes.Repeat([]byte{0xff}, size)...) // invalid tags
+	for _, tag := range []byte{TagArray, TagMap} {
+		b[0] = tag
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		if _, err := Unmarshal(b); !errors.Is(err, ErrMalformed) {
+			t.Fatalf("tag %#x: err = %v, want ErrMalformed", tag, err)
+		}
+		runtime.ReadMemStats(&after)
+		if got := after.TotalAlloc - before.TotalAlloc; got > 1<<20 {
+			t.Fatalf("tag %#x: decoding allocated %d bytes for a %d-byte input", tag, got, len(b))
+		}
 	}
 }

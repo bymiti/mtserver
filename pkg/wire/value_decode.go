@@ -84,9 +84,13 @@ func decodeValue(b []byte, depth int) (any, int, error) {
 	}
 }
 
-// readCount reads an element count and checks it against the bytes left, so
-// a forged count can never drive a large allocation. Every element takes at
-// least one byte.
+// preallocLimit caps how many elements a decoder reserves room for up
+// front. Larger containers grow as their elements are decoded, so memory
+// follows the input actually read, not the count it claims.
+const preallocLimit = 16
+
+// readCount reads an element count and checks it against the bytes left.
+// Every element takes at least one byte.
 func readCount(b []byte) (int, int, error) {
 	c, n, err := ReadUvarint(b)
 	if err != nil {
@@ -98,21 +102,25 @@ func readCount(b []byte) (int, int, error) {
 	return int(c), n, nil
 }
 
+// errTooDeepInput reports input nested past MaxDepth. It matches both
+// ErrMalformed and ErrTooDeep.
+var errTooDeepInput = fmt.Errorf("%w: %w", ErrMalformed, ErrTooDeep)
+
 func decodeArray(b []byte, depth int) (any, int, error) {
 	if depth > MaxDepth {
-		return nil, 0, ErrTooDeep
+		return nil, 0, errTooDeepInput
 	}
 	count, off, err := readCount(b)
 	if err != nil {
 		return nil, 0, err
 	}
-	arr := make([]any, count)
-	for i := range arr {
+	arr := make([]any, 0, min(count, preallocLimit))
+	for range count {
 		v, n, err := decodeValue(b[off:], depth)
 		if err != nil {
 			return nil, 0, err
 		}
-		arr[i] = v
+		arr = append(arr, v)
 		off += n
 	}
 	return arr, 1 + off, nil
@@ -120,14 +128,13 @@ func decodeArray(b []byte, depth int) (any, int, error) {
 
 func decodeMap(b []byte, depth int) (any, int, error) {
 	if depth > MaxDepth {
-		return nil, 0, ErrTooDeep
+		return nil, 0, errTooDeepInput
 	}
-	// Each entry takes at least two bytes: a key length and a value tag.
 	count, off, err := readCount(b)
 	if err != nil {
 		return nil, 0, err
 	}
-	m := make(map[string]any, min(count, (len(b)-off)/2))
+	m := make(map[string]any, min(count, preallocLimit))
 	prev := ""
 	for i := range count {
 		k, n, err := readString(b[off:])

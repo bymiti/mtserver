@@ -36,9 +36,10 @@ func (e ErrorBody) Error() string {
 	return fmt.Sprintf("%s: %s", e.Code, e.Text)
 }
 
-// NewError returns an error message. id is 0 for an error outside the
-// session, such as a failed handshake; replyTo is the request it answers, or
-// 0.
+// NewError returns an error message. replyTo is the request it answers, or
+// 0. id is the sender's next session message ID, or 0 for an error that
+// belongs to the connection, such as a failed handshake; an error that
+// answers a request always has an ID.
 func NewError(id, replyTo uint64, e ErrorBody) Message {
 	body := map[string]any{"code": string(e.Code)}
 	if e.Text != "" {

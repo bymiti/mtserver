@@ -33,7 +33,8 @@ var (
 	ErrMalformed = errors.New("wire: malformed input")
 	// ErrUnsupportedType reports a Go value the encoder cannot represent.
 	ErrUnsupportedType = errors.New("wire: unsupported type")
-	// ErrTooDeep reports nesting deeper than MaxDepth.
+	// ErrTooDeep reports nesting deeper than MaxDepth. When decoding, it
+	// comes wrapped together with ErrMalformed.
 	ErrTooDeep = errors.New("wire: nesting too deep")
 )
 

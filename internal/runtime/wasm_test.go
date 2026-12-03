@@ -135,6 +135,49 @@ func TestWASMFailureLosesOnlyItsRoom(t *testing.T) {
 	bob.quiet(0)
 }
 
+// TestWASMClosedRoomFreesItsInstance closes WASM rooms in each clean way,
+// emptied, closed by the game and shut down, and checks that each room's
+// instance is freed with it.
+func TestWASMClosedRoomFreesItsInstance(t *testing.T) {
+	e := startRuntime(t, wasmSpec(probeWASM(t), 1, "probe", 0))
+	ada := e.player(t, "ada")
+
+	left := ada.createRoom(1, nil)
+	in := roomInstance(t, e, left)
+	wantReply(t, ada.request(bus.Room(left), contract.ClientLeaveRoom, nil))
+	eventually(t, "the emptied room's instance to close", in.mod.IsClosed)
+
+	closed := ada.createRoom(1, nil)
+	in = roomInstance(t, e, closed)
+	wantReply(t, ada.request(bus.Room(closed), "close", nil))
+	ada.expect(contract.ClientRoomClosed)
+	eventually(t, "the instance of the room the game closed to close", in.mod.IsClosed)
+
+	in = roomInstance(t, e, ada.createRoom(1, nil))
+	e.stop()
+	ada.expect(contract.ClientRoomClosed)
+	if !in.mod.IsClosed() {
+		t.Fatal("the instance of a room closed at shutdown is still open")
+	}
+}
+
+// roomInstance returns the WASM instance that runs room id.
+func roomInstance(t *testing.T, e *testEnv, id uint64) *instance {
+	t.Helper()
+	g := e.rt.games[0]
+	g.mu.Lock()
+	r := g.rooms[id]
+	g.mu.Unlock()
+	if r == nil {
+		t.Fatalf("room %d is not open", id)
+	}
+	in, ok := r.link.(*instance)
+	if !ok {
+		t.Fatalf("room %d runs on %T, not a WASM instance", id, r.link)
+	}
+	return in
+}
+
 // TestWASMShutdownClosesRooms stops the runtime: WASM rooms close with
 // reason shutdown, the game told first.
 func TestWASMShutdownClosesRooms(t *testing.T) {

@@ -369,6 +369,9 @@ func (g *game) createRoom(e bus.Envelope) {
 		return
 	}
 	r := newRoom(g, lnk, info, id, sub)
+	if inst != nil {
+		r.release = inst.close
+	}
 
 	g.mu.Lock()
 	if (inst == nil && g.conn != conn) || g.closing {

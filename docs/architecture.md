@@ -1,20 +1,8 @@
 # Architecture
 
-> Status: design. Implemented so far: the binary encoding and client
-> protocol ([protocol.md](protocol.md)), and in the core process the gateway
-> over TCP and WebSocket with session resume and UDP datagrams beside a
-> session, the in-process message bus, the router, the room registry with
-> the room directory in Redis, the store API on Postgres served over a Unix
-> socket, and the game contract ([game-contract.md](game-contract.md)) with
-> both runtimes, game processes and WASM modules on wazero, the Go SDK and a
-> tic-tac-toe example that builds as either, the lobby ([lobby.md](lobby.md)):
-> room settings, room and user variables, messaging and matchmaking, and
-> real-time play ([real-time.md](real-time.md)): ticks with batched
-> messages, unreliable state over UDP and an arena example with a load
-> test, and updates ([updates.md](updates.md)): game versions that load
-> beside the running one and drain, managed through a local admin HTTP API,
-> and core updates under a supervisor that hand the sockets, sessions and
-> rooms to the new core. Nothing feeds presence yet.
+> Status: built as described here, on a single node. What it leaves out is
+> under [What this design does not cover yet](#what-this-design-does-not-cover-yet)
+> and in [known-issues.md](known-issues.md).
 
 gopherserver is a multiplayer game server written in Go. Games plug in and out
 at runtime, written in any language, and the server is updated without
@@ -135,7 +123,7 @@ runtimes.
 | Store | Holds | Survives a crash |
 |---|---|---|
 | Postgres | Important data: players, inventory, currency, match results, anything a game saves through the store API | Yes. A store write returns only after Postgres commits it |
-| Redis | Session and resume tokens, session state saved across a core restart, presence, the room directory, rate limits, caches | Mostly. It holds nothing that cannot be rebuilt or re-created |
+| Redis | Session and resume tokens, session state saved across a core restart, the room directory and the room ID counter | Mostly. It holds nothing that cannot be rebuilt or re-created |
 | Game memory | Live match state | No |
 
 The core applies its Postgres migrations, embedded in the binary, when it
@@ -167,10 +155,11 @@ binary encoding and read back with the same types.
 Keys live in a namespace per game name. Player records are shared by every
 game. Bad arguments get `bad_request`, an unknown request name `not_found`.
 
-Presence maps each online player to its session, and the room directory
-lists each room with its game, game version, location and player count,
-by room ID and by game. Both entries expire unless their owner refreshes
-them, so a crashed core leaves nothing behind for long.
+The room directory lists each room with its game, game version, location
+and player count, by room ID and by game. Its entries expire unless the
+core refreshes them, so a crashed core leaves nothing behind for long. The
+store also has presence, mapping each online player to its session, with
+entries that expire the same way; the core does not fill it yet.
 
 ## Updates
 

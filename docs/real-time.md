@@ -44,7 +44,7 @@ in datagrams at 20 a second while it reads the state datagrams and pings
 over TCP. At the end it asks each room for its statistics and, when given
 process IDs, reads their CPU time from `/proc` (Linux only).
 `cmd/arenaload` runs it, against a server started with the Postgres and
-Redis variables from the [README](../README.md#quick-start):
+Redis variables from [getting-started.md](getting-started.md#run-the-server):
 
 ```sh
 mkdir -p /tmp/gs

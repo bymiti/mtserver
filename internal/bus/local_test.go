@@ -119,3 +119,33 @@ func TestPublishHonoursContext(t *testing.T) {
 		t.Fatalf("Publish = %v, want deadline exceeded", err)
 	}
 }
+
+// TestBlockedPublisherStallsOnlyItsAddress checks that a publisher waiting
+// on one full subscriber does not hold up subscribing or publishing to
+// other addresses.
+func TestBlockedPublisherStallsOnlyItsAddress(t *testing.T) {
+	b := NewLocal()
+	full, err := b.Subscribe(Room(1), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	blocked := make(chan error, 1)
+	go func() { blocked <- b.Publish(ctx, Envelope{To: Room(1)}) }()
+	time.Sleep(20 * time.Millisecond) // let the publisher block
+
+	other, err := b.Subscribe(Room(2), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Publish(t.Context(), Envelope{To: Room(2)}); err != nil {
+		t.Fatalf("publish to another address: %v", err)
+	}
+	other.Close()
+
+	cancel()
+	if err := <-blocked; !errors.Is(err, context.Canceled) {
+		t.Fatalf("blocked Publish = %v, want canceled", err)
+	}
+	full.Close()
+}

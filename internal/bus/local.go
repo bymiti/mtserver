@@ -19,22 +19,13 @@ func NewLocal() *Local {
 
 // Publish implements Bus.
 func (b *Local) Publish(ctx context.Context, e Envelope) error {
-	// The read lock is held through the send, so Close can close the channel
-	// only once no publisher is sending on it.
 	b.mu.RLock()
-	defer b.mu.RUnlock()
 	s, ok := b.subs[e.To]
+	b.mu.RUnlock()
 	if !ok {
 		return fmt.Errorf("%w: %s", ErrNoRoute, e.To)
 	}
-	select {
-	case s.ch <- e:
-		return nil
-	case <-s.closed:
-		return fmt.Errorf("%w: %s", ErrClosed, e.To)
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return s.deliver(ctx, e)
 }
 
 // Subscribe implements Bus.
@@ -55,19 +46,44 @@ type localSub struct {
 	ch     chan Envelope
 	closed chan struct{}
 	once   sync.Once
+
+	// sendMu is held for reading by each send and for writing while the
+	// channel closes, so no send runs on a closed channel. Only this
+	// subscription's publishers wait on it, never the whole bus.
+	sendMu sync.RWMutex
+	done   bool
 }
 
 func (s *localSub) Address() Address   { return s.addr }
 func (s *localSub) C() <-chan Envelope { return s.ch }
 
+func (s *localSub) deliver(ctx context.Context, e Envelope) error {
+	s.sendMu.RLock()
+	defer s.sendMu.RUnlock()
+	if s.done {
+		return fmt.Errorf("%w: %s", ErrClosed, s.addr)
+	}
+	select {
+	case s.ch <- e:
+		return nil
+	case <-s.closed:
+		return fmt.Errorf("%w: %s", ErrClosed, s.addr)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func (s *localSub) Close() {
 	s.once.Do(func() {
-		// Wake publishers blocked on a full buffer first, so they release the
-		// read lock that the write lock below waits for.
-		close(s.closed)
 		s.bus.mu.Lock()
 		delete(s.bus.subs, s.addr)
-		close(s.ch)
 		s.bus.mu.Unlock()
+		// Wake senders blocked on a full buffer first, so they release the
+		// read lock that the write lock below waits for.
+		close(s.closed)
+		s.sendMu.Lock()
+		s.done = true
+		close(s.ch)
+		s.sendMu.Unlock()
 	})
 }

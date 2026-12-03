@@ -47,7 +47,8 @@ The first message on every connection is the core's request
 
 ## Events
 
-Sent by the core to the game. All carry a room target.
+Sent by the core to the game. All but `game.describe`, `game.detach` and
+`game.attach` carry a room target.
 
 | Name | Kind | Body | Answer |
 |---|---|---|---|
@@ -58,6 +59,9 @@ Sent by the core to the game. All carry a room target.
 | `tick` | message | `tick` (uint, from 1), `messages`: array of `{player, name, body}` | |
 | `timer` | message | `timer` (uint), `name` | |
 | `room.closing` | request | `reason` | null, once the game has saved what it must |
+| `room.sync` | request | null | null, once the game has handled every event about the room sent before |
+| `game.detach` | request, no target | null | null |
+| `game.attach` | request, no target | `rooms`: array of room IDs | `rooms`: the room IDs the game kept |
 
 - A player is in the room while the game handles its `player.joined`, so
   what the game sends it meanwhile reaches it; a refused player is taken out.
@@ -199,3 +203,33 @@ connection drops, only that game's rooms close, with `game_lost`; the core
 then starts the process again (spawn) or reconnects (attach), waiting
 200 ms after the first failure and twice as long after each quick one, up to
 30 s. Until the game is back, `room.create` gets `internal`.
+
+A game can run several versions at once, each a process or module of its
+own, while a new version replaces an old one; [updates.md](updates.md)
+covers loading them.
+
+## Core updates
+
+When a new core takes over from a running one ([updates.md](updates.md)),
+game processes keep running and keep their rooms:
+
+1. For each room, the old core sends `room.sync` and waits for its answer.
+   The game answers once it has handled every event about the room sent
+   before, so what those events made it send reaches the core first.
+2. The old core sends `game.detach` and closes the connection. The game
+   keeps its rooms, their state and their pending work, and waits for a
+   core to connect, for up to 60 s.
+3. The new core connects, sends `game.describe`, and then `game.attach`
+   with the IDs of the rooms it takes over. The game keeps those rooms,
+   closes the others as lost, without `room.closing`, and answers with the
+   rooms it kept. The core closes any room missing from the answer with
+   `game_lost`.
+
+Timers, ticks, room settings and variables live in the core and carry
+over with it. When no core attaches within 60 s, or the next connection
+sends anything but `game.attach` after `game.describe`, the game drops
+the rooms it kept. A connection that closes without `game.detach` ends the
+game's rooms as before.
+
+WASM rooms live inside the core: a core update closes them, telling the
+game, with reason `shutdown`.

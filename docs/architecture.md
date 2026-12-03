@@ -11,8 +11,10 @@
 > room settings, room and user variables, messaging and matchmaking, and
 > real-time play ([real-time.md](real-time.md)): ticks with batched
 > messages, unreliable state over UDP and an arena example with a load
-> test. Game and core updates are not built yet, and nothing feeds presence
-> yet.
+> test, and updates ([updates.md](updates.md)): game versions that load
+> beside the running one and drain, managed through a local admin HTTP API,
+> and core updates under a supervisor that hand the sockets, sessions and
+> rooms to the new core. Nothing feeds presence yet.
 
 gopherserver is a multiplayer game server written in Go. Games plug in and out
 at runtime, written in any language, and the server is updated without
@@ -179,16 +181,21 @@ them, so a crashed core leaves nothing behind for long.
 3. Running rooms stay on the old version until they end.
 4. When no room uses the old version, unload it.
 
+A local admin HTTP API loads and unloads versions
+([updates.md](updates.md#admin-api)).
+
 Each game module declares a state version. That leaves room to add migration
 later: an old version exports its room state, and a new version imports it.
 
 ### Updating the core
 
 1. A supervisor starts the new core.
-2. The old core hands its listening sockets to the new one, so no connection
-   attempt is refused.
+2. The old core stops taking client messages, freezes its rooms and saves
+   its sessions, then hands its listening sockets, the sessions and the
+   room state to the new one over a Unix socket, so no connection attempt
+   is refused.
 3. Game processes run outside the core and keep running; the new core
-   reconnects to them over their Unix sockets.
+   reconnects to them over their Unix sockets and takes their rooms back.
 4. Clients connected to the old core reconnect and resume their sessions with
    their tokens.
 
@@ -201,4 +208,4 @@ as game processes.
 - Clustering: membership, room placement across nodes, failure detection.
   Planned with two backends, a built-in one and Kubernetes.
 - Moving running rooms between versions or nodes.
-- The admin API and tooling.
+- Admin tooling beyond the local admin HTTP API for game versions.

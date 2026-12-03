@@ -7,13 +7,16 @@ Redis, applies its database migrations on start, accepts clients over TCP and
 WebSocket using its binary protocol, with session resume and UDP datagrams
 for real-time messages, serves the store API on a Unix socket, and runs
 games written with the Go SDK in `sdk/go`, as separate processes or as WASM
-modules with one instance per room. See
+modules with one instance per room. Games load new versions while their
+running matches finish on the old one, and the core updates in place under
+a supervisor without dropping clients or matches. See
 [docs/architecture.md](docs/architecture.md) for the design,
 [docs/protocol.md](docs/protocol.md) for the client protocol,
 [docs/game-contract.md](docs/game-contract.md) for the game contract,
 [docs/lobby.md](docs/lobby.md) for rooms, variables, messaging and
-matchmaking, and [docs/real-time.md](docs/real-time.md) for ticks, UDP and
-load test results.
+matchmaking, [docs/real-time.md](docs/real-time.md) for ticks, UDP and
+load test results, and [docs/updates.md](docs/updates.md) for game and core
+updates.
 
 gopherserver is inspired by SmartFoxServer. It uses its own protocol and code;
 SmartFoxServer is a product of gotoAndPlay, and this project is not affiliated
@@ -39,7 +42,11 @@ send datagrams to UDP port 7302. Set `GOPHERSERVER_TCP_ADDR`,
 Set `GOPHERSERVER_STORE_SOCKET` to a file path to serve the store API to
 games on a Unix socket there; it is off when unset.
 Set `GOPHERSERVER_ADMIN_TOKEN` to a secret of at least 16 bytes to let
-clients that log in with it send admin broadcasts.
+clients that log in with it send admin broadcasts, and
+`GOPHERSERVER_ADMIN_ADDR` to a loopback address to serve the admin API for
+game versions there. Run `gopherserver supervise` with
+`GOPHERSERVER_HANDOVER_SOCKET` set to update the core on SIGHUP; see
+[docs/updates.md](docs/updates.md).
 
 To run the tic-tac-toe example as a game process the server starts:
 

@@ -178,3 +178,47 @@ func TestLoadConfigAdminToken(t *testing.T) {
 		t.Fatalf("a short admin token got %v", err)
 	}
 }
+
+func TestLoadConfigAdminAddr(t *testing.T) {
+	env := map[string]string{envPostgresURL: "postgres://pg", envRedisURL: "redis://rd",
+		envAdminToken: "0123456789abcdef", envAdminAddr: "127.0.0.1:7310"}
+	cfg, err := loadConfig(envMap(env))
+	if err != nil || cfg.adminAddr != "127.0.0.1:7310" {
+		t.Fatalf("loadConfig = %+v, %v", cfg, err)
+	}
+	for _, addr := range []string{"localhost:7310", "[::1]:7310"} {
+		env[envAdminAddr] = addr
+		if _, err := loadConfig(envMap(env)); err != nil {
+			t.Errorf("admin address %s: %v", addr, err)
+		}
+	}
+	for _, addr := range []string{":7310", "0.0.0.0:7310", "192.0.2.1:7310", "example.com:7310", "127.0.0.1"} {
+		env[envAdminAddr] = addr
+		if _, err := loadConfig(envMap(env)); err == nil || !strings.Contains(err.Error(), envAdminAddr) {
+			t.Errorf("admin address %s got %v", addr, err)
+		}
+	}
+	env[envAdminAddr] = "127.0.0.1:7310"
+	delete(env, envAdminToken)
+	if _, err := loadConfig(envMap(env)); err == nil || !strings.Contains(err.Error(), envAdminToken) {
+		t.Fatalf("an admin address without a token got %v", err)
+	}
+}
+
+func TestLoadConfigTakeOver(t *testing.T) {
+	env := map[string]string{envPostgresURL: "postgres://pg", envRedisURL: "redis://rd",
+		envHandoverSocket: "/run/gs/handover.sock", envTakeOver: "true"}
+	cfg, err := loadConfig(envMap(env))
+	if err != nil || !cfg.takeOver || cfg.handoverSocket != "/run/gs/handover.sock" {
+		t.Fatalf("loadConfig = %+v, %v", cfg, err)
+	}
+	env[envTakeOver] = "maybe"
+	if _, err := loadConfig(envMap(env)); err == nil || !strings.Contains(err.Error(), envTakeOver) {
+		t.Fatalf("a take-over that is not a boolean got %v", err)
+	}
+	env[envTakeOver] = "1"
+	delete(env, envHandoverSocket)
+	if _, err := loadConfig(envMap(env)); err == nil || !strings.Contains(err.Error(), envHandoverSocket) {
+		t.Fatalf("a take-over without a handover socket got %v", err)
+	}
+}

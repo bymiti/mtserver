@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -21,6 +22,17 @@ const (
 	envStoreSocket = "GOPHERSERVER_STORE_SOCKET"
 	envGames       = "GOPHERSERVER_GAMES"
 	envAdminToken  = "GOPHERSERVER_ADMIN_TOKEN"
+	envAdminAddr   = "GOPHERSERVER_ADMIN_ADDR"
+	// envHandoverSocket is the Unix socket a core listens on for the core
+	// that takes over from it.
+	envHandoverSocket = "GOPHERSERVER_HANDOVER_SOCKET"
+	// envTakeOver, when true, makes a core take over from the one
+	// listening on the handover socket instead of opening its own
+	// sockets.
+	envTakeOver = "GOPHERSERVER_TAKE_OVER"
+	// envCoreCommand is the core program the supervisor runs; it defaults
+	// to the supervisor's own executable.
+	envCoreCommand = "GOPHERSERVER_CORE_COMMAND"
 )
 
 // Default listen addresses for client connections.
@@ -45,9 +57,17 @@ type config struct {
 	// games lists the games the core runs: game processes it starts or
 	// attaches to, and WASM modules.
 	games []runtime.Spec
-	// adminToken is the token clients log in as an admin with; empty
-	// means none can.
+	// adminToken is the token clients log in as an admin with, and the
+	// admin HTTP API's bearer token; empty means neither is open.
 	adminToken string
+	// adminAddr is the loopback address of the admin HTTP API; empty
+	// means it is not served.
+	adminAddr string
+	// handoverSocket is where the core listens for a core that takes over
+	// from it, or, with takeOver, where it finds the core to take over
+	// from; empty means neither.
+	handoverSocket string
+	takeOver       bool
 }
 
 // loadConfig reads the server configuration through getenv and reports every
@@ -61,6 +81,9 @@ func loadConfig(getenv func(string) string) (config, error) {
 		udpAddr:     getenv(envUDPAddr),
 		storeSocket: getenv(envStoreSocket),
 		adminToken:  getenv(envAdminToken),
+		adminAddr:   getenv(envAdminAddr),
+
+		handoverSocket: getenv(envHandoverSocket),
 	}
 	if cfg.tcpAddr == "" {
 		cfg.tcpAddr = defaultTCPAddr
@@ -93,7 +116,41 @@ func loadConfig(getenv func(string) string) (config, error) {
 	if cfg.adminToken != "" && len(cfg.adminToken) < runtime.MinAdminTokenLen {
 		errs = append(errs, fmt.Errorf("%s must be at least %d bytes long", envAdminToken, runtime.MinAdminTokenLen))
 	}
+	if cfg.adminAddr != "" {
+		if cfg.adminToken == "" {
+			errs = append(errs, fmt.Errorf("%s needs %s, the API's bearer token", envAdminAddr, envAdminToken))
+		}
+		if err := checkLoopback(cfg.adminAddr); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", envAdminAddr, err))
+		}
+	}
+	if v := getenv(envTakeOver); v != "" {
+		takeOver, err := strconv.ParseBool(v)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %q is not a boolean", envTakeOver, v))
+		}
+		cfg.takeOver = takeOver
+		if takeOver && cfg.handoverSocket == "" {
+			errs = append(errs, fmt.Errorf("%s needs %s", envTakeOver, envHandoverSocket))
+		}
+	}
 	return cfg, errors.Join(errs...)
+}
+
+// checkLoopback checks that addr, host:port, names a loopback host, so
+// the admin API is reachable from this machine only.
+func checkLoopback(addr string) error {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return err
+	}
+	if host == "localhost" {
+		return nil
+	}
+	if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+		return fmt.Errorf("%q is not a loopback address", host)
+	}
+	return nil
 }
 
 // parseGames reads the game list: comma-separated entries of the form

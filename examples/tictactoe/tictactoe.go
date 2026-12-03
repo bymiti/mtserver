@@ -30,6 +30,8 @@ const DefaultTurnTime = time.Minute
 type Game struct {
 	// Name is the game's name; empty means "tictactoe".
 	Name string
+	// Version is the game version it declares; empty means "1.0.0".
+	Version string
 	// TurnTime is how long a player has for each move; zero means
 	// DefaultTurnTime.
 	TurnTime time.Duration
@@ -41,7 +43,11 @@ func (g *Game) Info() sdk.Info {
 	if name == "" {
 		name = "tictactoe"
 	}
-	return sdk.Info{Name: name, Version: "1.0.0", StateVersion: 1}
+	version := g.Version
+	if version == "" {
+		version = "1.0.0"
+	}
+	return sdk.Info{Name: name, Version: version, StateVersion: 1}
 }
 
 // NewRoom implements sdk.Game. A room takes no options.

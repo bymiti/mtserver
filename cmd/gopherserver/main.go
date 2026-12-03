@@ -1,4 +1,6 @@
-// Command gopherserver runs the gopherserver core process.
+// Command gopherserver runs the gopherserver core process. Run as
+// "gopherserver supervise", it runs a core and replaces it with a new one
+// on SIGHUP, without dropping clients or matches.
 package main
 
 import (
@@ -7,10 +9,12 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/goforgames/gopherserver/internal/bus"
 	"github.com/goforgames/gopherserver/internal/gateway"
@@ -23,7 +27,13 @@ import (
 
 func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	if err := runUntilSignal(logger); err != nil {
+	var err error
+	if len(os.Args) > 1 && os.Args[1] == "supervise" {
+		err = superviseUntilSignal(logger)
+	} else {
+		err = runUntilSignal(logger)
+	}
+	if err != nil {
 		logger.Error("gopherserver stopped", "err", err)
 		os.Exit(1)
 	}
@@ -41,14 +51,19 @@ type listening struct {
 	tcp, ws     string // client listen addresses
 	udp         string // client datagram address
 	storeSocket string // store API socket path, or empty
+	admin       string // admin API address, or empty
+	handover    string // handover socket path, or empty
 }
 
 // run connects to the stores, brings the Postgres schema up to date, and
-// serves clients, the store API when its socket is set, and the configured
-// games, until ctx is done. ready, when set, learns where the server
-// listens once it has started. At the end it stops the gateway and the
-// games, then the store API, so games can save while their rooms close. A
-// clean stop returns nil.
+// serves clients, the store API when its socket is set, the admin API when
+// its address is set, and the configured games, until ctx is done or a
+// core takes over on the handover socket. With take-over set, it first
+// takes over the sockets, sessions and rooms of the core on the handover
+// socket. ready, when set, learns where the server listens once it has
+// started. At the end it stops the gateway and the games, then the store
+// API, so games can save while their rooms close. A clean stop, and a
+// handover, return nil.
 func run(ctx context.Context, getenv func(string) string, logger *slog.Logger, ready func(listening)) error {
 	cfg, err := loadConfig(getenv)
 	if err != nil {
@@ -74,29 +89,20 @@ func run(ctx context.Context, getenv func(string) string, logger *slog.Logger, r
 		}
 	}()
 
-	var lc net.ListenConfig
-	tcp, err := lc.Listen(ctx, "tcp", cfg.tcpAddr)
-	if err != nil {
-		return fmt.Errorf("tcp listener: %w", err)
-	}
-	ws, err := lc.Listen(ctx, "tcp", cfg.wsAddr)
-	if err != nil {
-		_ = tcp.Close()
-		return fmt.Errorf("websocket listener: %w", err)
-	}
-	pc, err := lc.ListenPacket(ctx, "udp", cfg.udpAddr)
-	if err != nil {
-		_ = tcp.Close()
-		_ = ws.Close()
-		return fmt.Errorf("udp listener: %w", err)
-	}
-	clients := gateway.Listeners{TCP: tcp, WebSocket: ws, UDP: pc.(*net.UDPConn)}
-	var storeLn net.Listener
-	if cfg.storeSocket != "" {
-		if storeLn, err = unixsock.Listen(ctx, cfg.storeSocket); err != nil {
-			closeListeners(clients)
+	// The stores are up before taking over, so little can fail after the
+	// old core has stopped.
+	var socks sockets
+	var in *inherited
+	if cfg.takeOver {
+		if in, err = takeOver(ctx, cfg.handoverSocket); err != nil {
 			return err
 		}
+		socks = in.socks
+		logger.Info("took over from the previous core", "sessions", len(in.sessions))
+	}
+	if err := openSockets(ctx, cfg, &socks); err != nil {
+		socks.close()
+		return err
 	}
 
 	b := bus.NewLocal()
@@ -119,29 +125,78 @@ func run(ctx context.Context, getenv func(string) string, logger *slog.Logger, r
 			AdminToken: cfg.adminToken,
 		}, cfg.games)
 	}
+	if err == nil && in != nil {
+		// The sessions come back first, so what the adopted rooms send
+		// their players waits for them.
+		gw.Restore(in.sessions)
+		err = rt.Adopt(ctx, in.runtime)
+	}
 	if err != nil {
-		closeListeners(clients)
-		if storeLn != nil {
-			_ = storeLn.Close()
-		}
+		socks.close()
 		return err
 	}
-	return serve(ctx, logger, gw, rt, reg, storeAPI, clients, storeLn, ready)
+	c := &core{cfg: cfg, logger: logger, gw: gw, rt: rt, reg: reg, storeAPI: storeAPI, socks: socks}
+	return c.serve(ctx, ready)
 }
 
-// closeListeners closes client listeners that will not be served.
-func closeListeners(l gateway.Listeners) {
-	_ = l.TCP.Close()
-	_ = l.WebSocket.Close()
-	_ = l.UDP.Close()
+// openSockets opens each socket cfg asks for that socks lacks: all of
+// them for a core that starts afresh, and any a core that takes over did
+// not inherit.
+func openSockets(ctx context.Context, cfg config, socks *sockets) error {
+	var lc net.ListenConfig
+	var err error
+	if socks.tcp == nil {
+		if socks.tcp, err = lc.Listen(ctx, "tcp", cfg.tcpAddr); err != nil {
+			return fmt.Errorf("tcp listener: %w", err)
+		}
+	}
+	if socks.ws == nil {
+		if socks.ws, err = lc.Listen(ctx, "tcp", cfg.wsAddr); err != nil {
+			return fmt.Errorf("websocket listener: %w", err)
+		}
+	}
+	if socks.udp == nil {
+		pc, err := lc.ListenPacket(ctx, "udp", cfg.udpAddr)
+		if err != nil {
+			return fmt.Errorf("udp listener: %w", err)
+		}
+		socks.udp = pc.(*net.UDPConn)
+	}
+	if socks.store == nil && cfg.storeSocket != "" {
+		if socks.store, err = unixsock.Listen(ctx, cfg.storeSocket); err != nil {
+			return err
+		}
+	}
+	if socks.admin == nil && cfg.adminAddr != "" {
+		if socks.admin, err = lc.Listen(ctx, "tcp", cfg.adminAddr); err != nil {
+			return fmt.Errorf("admin listener: %w", err)
+		}
+	}
+	if socks.handover == nil && cfg.handoverSocket != "" {
+		ln, err := unixsock.Listen(ctx, cfg.handoverSocket)
+		if err != nil {
+			return err
+		}
+		socks.handover = ln.(*net.UnixListener)
+	}
+	return nil
 }
 
-// serve runs the started parts until ctx is done or the store API fails,
-// then stops them in order.
-func serve(ctx context.Context, logger *slog.Logger, gw *gateway.Server, rt *runtime.Runtime,
-	reg *registry.Registry, storeAPI *storeapi.Server, clients gateway.Listeners, storeLn net.Listener,
-	ready func(listening),
-) error {
+// core is a started server.
+type core struct {
+	cfg      config
+	logger   *slog.Logger
+	gw       *gateway.Server
+	rt       *runtime.Runtime
+	reg      *registry.Registry
+	storeAPI *storeapi.Server
+	socks    sockets
+}
+
+// serve runs the started parts until ctx is done, the gateway or the
+// store API fails, or a core takes over, then stops them in order.
+func (c *core) serve(ctx context.Context, ready func(listening)) error {
+	logger, socks := c.logger, c.socks
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	// The store API outlives the games, so a game can still save while
@@ -149,13 +204,13 @@ func serve(ctx context.Context, logger *slog.Logger, gw *gateway.Server, rt *run
 	storeCtx, stopStore := context.WithCancel(context.WithoutCancel(ctx))
 	defer stopStore()
 
-	l := listening{tcp: clients.TCP.Addr().String(), ws: clients.WebSocket.Addr().String(),
-		udp: clients.UDP.LocalAddr().String()}
+	l := listening{tcp: socks.tcp.Addr().String(), ws: socks.ws.Addr().String(),
+		udp: socks.udp.LocalAddr().String()}
 	storeDone := make(chan error, 1)
-	if storeLn != nil {
-		l.storeSocket = storeLn.Addr().String()
+	if socks.store != nil {
+		l.storeSocket = socks.store.Addr().String()
 		go func() {
-			err := storeAPI.Serve(storeCtx, storeLn)
+			err := c.storeAPI.Serve(storeCtx, socks.store)
 			if err != nil {
 				cancel() // stop the rest too
 			}
@@ -172,16 +227,70 @@ func serve(ctx context.Context, logger *slog.Logger, gw *gateway.Server, rt *run
 	regDone := make(chan struct{})
 	go func() {
 		defer close(regDone)
-		reg.Run(regCtx)
+		c.reg.Run(regCtx)
 	}()
 	var wg sync.WaitGroup
-	wg.Go(func() { rt.Run(ctx) })
+	wg.Go(func() { c.rt.Run(ctx) })
 
-	logger.Info("gopherserver started", "tcp", l.tcp, "websocket", l.ws, "udp", l.udp, "store_socket", l.storeSocket)
+	// The gateway stops before the runtime, which a handover freezes
+	// in between.
+	gwCtx, stopGW := context.WithCancel(ctx)
+	defer stopGW()
+	gwDone := make(chan error, 1)
+	go func() {
+		gwDone <- c.gw.Serve(gwCtx, gateway.Listeners{TCP: socks.tcp, WebSocket: socks.ws, UDP: socks.udp})
+	}()
+
+	var admin *http.Server
+	if socks.admin != nil {
+		l.admin = socks.admin.Addr().String()
+		admin = &http.Server{Handler: adminHandler(c.rt, c.cfg.adminToken, logger), ReadHeaderTimeout: 10 * time.Second}
+		wg.Go(func() {
+			if err := admin.Serve(socks.admin); !errors.Is(err, http.ErrServerClosed) {
+				logger.Error("admin api stopped", "err", err)
+			}
+		})
+	}
+	reqs := make(chan *net.UnixConn)
+	if socks.handover != nil {
+		l.handover = socks.handover.Addr().String()
+		wg.Go(func() { acceptHandovers(ctx, socks.handover, reqs, logger) })
+	}
+
+	logger.Info("gopherserver started", "tcp", l.tcp, "websocket", l.ws, "udp", l.udp,
+		"store_socket", l.storeSocket, "admin", l.admin, "handover", l.handover)
 	if ready != nil {
 		ready(l)
 	}
-	err := gw.Serve(ctx, clients)
+
+	var err error
+	handedOver := false
+loop:
+	for {
+		select {
+		case <-ctx.Done():
+			break loop
+		case err = <-gwDone:
+			gwDone = nil
+			break loop
+		case conn := <-reqs:
+			var ok bool
+			if ok, err = c.handOver(conn, stopGW, gwDone, admin); ok {
+				gwDone, handedOver = nil, true
+				break loop
+			}
+		}
+	}
+	stopGW()
+	if gwDone != nil {
+		err = errors.Join(err, <-gwDone)
+	}
+	if admin != nil {
+		_ = admin.Close()
+	}
+	if socks.handover != nil {
+		_ = socks.handover.Close()
+	}
 	cancel()
 	wg.Wait()
 	stopReg()
@@ -190,6 +299,47 @@ func serve(ctx context.Context, logger *slog.Logger, gw *gateway.Server, rt *run
 	if serr := <-storeDone; serr != nil {
 		err = errors.Join(err, fmt.Errorf("store api: %w", serr))
 	}
-	logger.Info("gopherserver stopped")
+	if handedOver {
+		logger.Info("gopherserver handed over")
+	} else {
+		logger.Info("gopherserver stopped")
+	}
 	return err
+}
+
+// handOver hands everything to the core on conn. When the sockets cannot
+// be handed over it refuses, and the core carries on (false). Otherwise
+// the core stops taking client messages, freezes its rooms, stops the
+// gateway, which saves the sessions and sends each client a bye asking it
+// to resume, and sends the rest to the next core (true). An error after
+// that point cannot be undone: the gateway has stopped.
+func (c *core) handOver(conn *net.UnixConn, stopGW context.CancelFunc, gwDone <-chan error, admin *http.Server) (bool, error) {
+	defer func() { _ = conn.Close() }()
+	names, files, err := c.socks.files()
+	if err != nil {
+		c.logger.Error("refusing a handover", "err", err)
+		_, _ = conn.Write([]byte{0})
+		return false, nil
+	}
+	defer closeFiles(files)
+	c.logger.Info("handing over to the next core")
+	c.gw.Hold()
+	h := c.rt.Freeze()
+	stopGW()
+	gwErr := <-gwDone
+	sessions := c.gw.SavedSessions()
+	// The next core serves on these sockets: the store socket stays, as
+	// the games reach it there, and nothing more arrives here on the
+	// admin and handover sockets.
+	c.socks.keepUnixPaths()
+	if admin != nil {
+		_ = admin.Close()
+	}
+	if c.socks.handover != nil {
+		_ = c.socks.handover.Close()
+	}
+	if err := sendHandover(conn, names, files, sessions, h); err != nil {
+		return true, errors.Join(gwErr, fmt.Errorf("handover: %w", err))
+	}
+	return true, gwErr
 }

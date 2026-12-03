@@ -1,0 +1,106 @@
+# Updates
+
+A game gets a new version, and the core a new build, while players stay in
+their matches. [architecture.md](architecture.md#updates) gives the design;
+this page covers how to run both.
+
+## Updating a game
+
+A game can run several versions at once. Each version is a game process
+the core starts or attaches to, or a WASM module, as in
+`GOPHERSERVER_GAMES` ([game-contract.md](game-contract.md#running-games)).
+The configured one is version 1.
+
+1. Load the new version. The core starts or connects to it and waits for
+   it to describe itself, declaring the game's name. A version that does
+   not come up in time is dropped, and the running version stays.
+2. New rooms, quick join's included, start on the new version. Quick join
+   puts players only in rooms of the newest version.
+3. Rooms on the old version play on until they end. The old version is
+   then draining.
+4. When the old version's last room ends, the core unloads it: it stops a
+   process it started, and drops its connection to an attached one.
+
+A version can also be unloaded at once, while it still has rooms: they
+close with reason `shutdown`, telling the game first. The newest version
+cannot be unloaded; load another to replace it.
+
+A started version loaded through the admin API listens at
+`game-<id>-<n>.sock` beside the store socket, where `<n>` is its version
+number; the configured one listens at `game-<id>.sock`.
+
+### Admin API
+
+Versions are managed over HTTP. Set `GOPHERSERVER_ADMIN_ADDR` to a
+loopback address, such as `127.0.0.1:7310`, to serve the admin API there;
+it needs `GOPHERSERVER_ADMIN_TOKEN`, which each request carries as a bearer
+token. Requests and answers are JSON.
+
+| Request | Body | Answer |
+|---|---|---|
+| `GET /games` | | 200, `{games: [{id, name, versions}]}` |
+| `POST /games/{id}/versions` | exactly one of `spawn` (a command), `attach` (a socket path), `wasm` (a module path) | 201, the new version |
+| `DELETE /games/{id}/versions/{n}` | | 204, once its rooms have closed and it has stopped |
+
+A version is `{number, game_version, state_version, location, current,
+draining, running, rooms}`: `location` is `process:<socket>` or
+`wasm:<path>`, `current` marks the version new rooms start on, and `rooms`
+lists its open rooms. Errors carry `{error}`: 401 without the token, 400
+for a bad request, 404 for an unknown game or version, 409 for unloading
+the current version, and 422 when the new version does not come up.
+
+```sh
+curl -H "Authorization: Bearer $GOPHERSERVER_ADMIN_TOKEN" \
+  -d '{"spawn": "/opt/games/tictactoe-1.1.0"}' \
+  http://127.0.0.1:7310/games/1/versions
+```
+
+## Updating the core
+
+Run the core under the supervisor, with a handover socket:
+
+```sh
+export GOPHERSERVER_HANDOVER_SOCKET=/run/gs/handover.sock
+gopherserver supervise
+```
+
+The supervisor runs the core, `GOPHERSERVER_CORE_COMMAND` or its own
+program by default, with the same environment. On SIGHUP it starts the
+core command again, which takes over from the running core:
+
+1. The new core connects to Postgres and Redis, then asks the running core
+   to hand over on the handover socket.
+2. The running core stops taking client messages: one already counted is
+   handled, and the rest the client sends again after resuming.
+3. Each room handles what its players already sent, then stops; the core
+   records its players in order, settings, variables, timers with the time
+   left, ticks and the messages waiting for the next tick. WASM rooms close
+   with reason `shutdown`. Game processes are detached and keep running
+   ([game-contract.md](game-contract.md#core-updates)).
+4. The running core saves each session and sends each client a bye that
+   asks it to resume.
+5. It passes its listening sockets (TCP, WebSocket, UDP, the store socket,
+   the admin API and the handover socket) to the new core over the handover
+   socket, with the session IDs, the rooms, the user variables and the game
+   versions with their process IDs, and exits.
+6. The new core takes the sessions back, so what the rooms send their
+   players waits for them, reconnects to each game process, and takes its
+   rooms back. It then serves on the same sockets. Connections made in
+   between wait in the sockets' queues, so none is refused.
+7. Each client resumes its session with its token and carries on in its
+   rooms.
+
+The supervisor marks the new core with `GOPHERSERVER_TAKE_OVER=true`; a
+core started that way by other means takes over the same way.
+
+When the new core fails before the handover, the running core carries on
+and its clients notice nothing. Once the update is done, the old core has
+exited and the new one runs on. SIGINT and SIGTERM pass to the cores, and
+the supervisor exits once they have stopped; it also exits when the core
+exits by itself.
+
+Game processes started by an old core stay running after it exits. The
+supervisor reaps them when they exit, so the core that adopted them sees
+them go: it closes their rooms with `game_lost` and starts the game again,
+as for any game process. A game version whose process is gone after the
+handover loses its rooms the same way.

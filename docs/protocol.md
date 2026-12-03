@@ -413,7 +413,9 @@ Rules:
 | `last_received` | uint | yes | The sender's last received session message `id` |
 
 The client sends a ping at least every `heartbeat_ms`; either side may ping at
-any time, and the receiver answers with a pong. Each heartbeat acknowledges
+any time, and the receiver answers with a pong. A receiver whose pongs are
+still waiting to be written may answer several pings with one pong, carrying
+the latest `last_received`. Each heartbeat acknowledges
 session messages, so the peer can drop them from its replay buffer. A side
 that hears nothing from its peer for several heartbeat intervals treats the
 connection as dropped; the session stays resumable for `resume_window_ms`.

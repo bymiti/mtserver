@@ -21,9 +21,9 @@ type conn struct {
 	cancel context.CancelFunc
 
 	mu      sync.Mutex
-	ready   bool     // the writer is running
-	control [][]byte // control payloads waiting for the writer
-	final   []byte   // payload to write last before closing, if closing
+	ready   bool   // the writer is running
+	pong    []byte // the latest pong waiting for the writer, if any
+	final   []byte // payload to write last before closing, if closing
 	closing bool
 
 	// unconfirmed is the token sent in a resumed reply, until the client's
@@ -106,11 +106,14 @@ func (c *conn) wake() {
 	}
 }
 
-// queueControl queues a control payload, such as a pong, for the writer.
-func (c *conn) queueControl(payload []byte) {
+// queuePong has the writer send payload as the pong for the latest ping.
+// A pong still waiting is replaced, since the newer one acknowledges
+// everything the older one did, so a client that pings faster than it
+// reads holds at most one pong in memory.
+func (c *conn) queuePong(payload []byte) {
 	c.mu.Lock()
 	if !c.closing {
-		c.control = append(c.control, payload)
+		c.pong = payload
 	}
 	c.mu.Unlock()
 	c.wake()
@@ -146,7 +149,7 @@ func (c *conn) closeWithError(f *fatal) {
 	c.closeWith(payload)
 }
 
-// writeLoop writes queued control messages, then the session's messages
+// writeLoop writes the pending pong, then the session's messages
 // after ID after, each time it is woken, until the connection closes.
 func (c *conn) writeLoop(sess *session, after uint64) {
 	defer close(c.writerDone)
@@ -157,15 +160,13 @@ func (c *conn) writeLoop(sess *session, after uint64) {
 			return
 		}
 		c.mu.Lock()
-		control := c.control
-		c.control = nil
+		pong := c.pong
+		c.pong = nil
 		closing, final := c.closing, c.final
 		c.mu.Unlock()
 
-		for _, p := range control {
-			if !c.write(p) {
-				return
-			}
+		if pong != nil && !c.write(pong) {
+			return
 		}
 		var msgs [][]byte
 		msgs, after = sess.pendingFor(c, after)
@@ -278,7 +279,7 @@ func (c *conn) handle(sess *session, m protocol.Message) (done bool, f *fatal) {
 		if m.Kind == protocol.KindPing {
 			pong := protocol.Heartbeat{LastReceived: sess.lastReceived()}.Pong()
 			payload, _ := pong.Marshal()
-			c.queueControl(payload)
+			c.queuePong(payload)
 		}
 		return false, nil
 	case protocol.KindBye:

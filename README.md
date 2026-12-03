@@ -4,14 +4,16 @@ An open-source multiplayer game server written in Go.
 
 **Status:** early development. The core process connects to Postgres and
 Redis, applies its database migrations on start, accepts clients over TCP and
-WebSocket using its binary protocol, with session resume, serves the store
-API on a Unix socket, and runs games written with the Go SDK in `sdk/go`,
-as separate processes or as WASM modules with one instance per room. See
+WebSocket using its binary protocol, with session resume and UDP datagrams
+for real-time messages, serves the store API on a Unix socket, and runs
+games written with the Go SDK in `sdk/go`, as separate processes or as WASM
+modules with one instance per room. See
 [docs/architecture.md](docs/architecture.md) for the design,
 [docs/protocol.md](docs/protocol.md) for the client protocol,
-[docs/game-contract.md](docs/game-contract.md) for the game contract and
+[docs/game-contract.md](docs/game-contract.md) for the game contract,
 [docs/lobby.md](docs/lobby.md) for rooms, variables, messaging and
-matchmaking.
+matchmaking, and [docs/real-time.md](docs/real-time.md) for ticks, UDP and
+load test results.
 
 gopherserver is inspired by SmartFoxServer. It uses its own protocol and code;
 SmartFoxServer is a product of gotoAndPlay, and this project is not affiliated
@@ -29,8 +31,9 @@ export GOPHERSERVER_REDIS_URL='redis://127.0.0.1:56379/0'
 go run ./cmd/gopherserver
 ```
 
-Clients connect over TCP on port 7300 and over WebSocket on port 7301. Set
-`GOPHERSERVER_TCP_ADDR` and `GOPHERSERVER_WS_ADDR` to listen elsewhere, and
+Clients connect over TCP on port 7300 and over WebSocket on port 7301, and
+send datagrams to UDP port 7302. Set `GOPHERSERVER_TCP_ADDR`,
+`GOPHERSERVER_WS_ADDR` and `GOPHERSERVER_UDP_ADDR` to listen elsewhere, and
 `GOPHERSERVER_WS_ORIGINS` to a comma-separated list of host patterns (such as
 `game.example.com`) to let browser pages from other origins connect.
 Set `GOPHERSERVER_STORE_SOCKET` to a file path to serve the store API to

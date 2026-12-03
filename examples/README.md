@@ -7,3 +7,6 @@ command under `cmd/`, which builds as a game process or, with
 
 - [tictactoe](tictactoe): a turn-based game for two players, with a turn
   timer and match results saved in the store.
+- [arena](arena): a real-time game where players steer on a plane, with
+  ticks at 20 Hz, state sent over UDP, and a load test in
+  [arena/load](arena/load) run by `cmd/arenaload`.

@@ -1,7 +1,9 @@
 // Package testclient is a small protocol client for tests. It opens and
 // resumes sessions over TCP or WebSocket, numbers and replays its own
 // session messages, and acknowledges the server's. It runs no goroutines:
-// every call reads or writes on the caller's goroutine.
+// every call reads or writes on the caller's goroutine. Calls are not safe
+// to make concurrently, except that one goroutine may Ping while another
+// waits in Next.
 package testclient
 
 import (
@@ -10,6 +12,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"sync/atomic"
 
 	"github.com/coder/websocket"
 
@@ -68,8 +71,10 @@ type Client struct {
 	conn    transport.Conn
 	welcome protocol.Welcome
 
-	lastSent uint64             // ID of the last session message sent
-	lastRecv uint64             // ID of the last session message received
+	lastSent uint64 // ID of the last session message sent
+	// lastRecv is the ID of the last session message received. It is
+	// read and set atomically, so that Ping can read it while Next sets it.
+	lastRecv uint64
 	unacked  []protocol.Message // sent messages the server has not acknowledged
 	queue    []protocol.Message // messages read ahead by Call
 }
@@ -155,7 +160,7 @@ func (c *Client) Token() []byte { return c.welcome.Token }
 func (c *Client) Welcome() protocol.Welcome { return c.welcome }
 
 // LastReceived returns the ID of the last session message received.
-func (c *Client) LastReceived() uint64 { return c.lastRecv }
+func (c *Client) LastReceived() uint64 { return atomic.LoadUint64(&c.lastRecv) }
 
 // LastSent returns the ID of the last session message sent.
 func (c *Client) LastSent() uint64 { return c.lastSent }
@@ -181,7 +186,7 @@ func (c *Client) ResumeOn(ctx context.Context, dial Dial) (protocol.Resumed, err
 func (c *Client) ResumeWith(ctx context.Context, token []byte) (protocol.Resumed, error) {
 	msg, err := protocol.Resume{
 		Versions: protocol.SupportedVersions, MaxFrame: wire.DefaultMaxFrame,
-		Session: c.welcome.Session, Token: token, LastReceived: c.lastRecv,
+		Session: c.welcome.Session, Token: token, LastReceived: atomic.LoadUint64(&c.lastRecv),
 	}.Message()
 	if err != nil {
 		return protocol.Resumed{}, err
@@ -242,7 +247,7 @@ func (c *Client) Message(ctx context.Context, target protocol.Target, name strin
 
 // Ping sends a ping that acknowledges every message received so far.
 func (c *Client) Ping(ctx context.Context) error {
-	return writeMessage(ctx, c.conn, protocol.Heartbeat{LastReceived: c.lastRecv}.Ping())
+	return writeMessage(ctx, c.conn, protocol.Heartbeat{LastReceived: atomic.LoadUint64(&c.lastRecv)}.Ping())
 }
 
 // SendRaw sends m as it is, without numbering or keeping it for replay.
@@ -278,10 +283,10 @@ func (c *Client) Next(ctx context.Context) (protocol.Message, error) {
 	}
 	switch {
 	case !m.Kind.Control() && m.ID != 0:
-		if m.ID != c.lastRecv+1 {
-			return m, fmt.Errorf("%w: got ID %d, want %d", ErrOutOfOrder, m.ID, c.lastRecv+1)
+		if want := atomic.LoadUint64(&c.lastRecv) + 1; m.ID != want {
+			return m, fmt.Errorf("%w: got ID %d, want %d", ErrOutOfOrder, m.ID, want)
 		}
-		c.lastRecv = m.ID
+		atomic.StoreUint64(&c.lastRecv, m.ID)
 	case m.Kind == protocol.KindPong:
 		hb, err := protocol.ParseHeartbeat(m)
 		if err != nil {

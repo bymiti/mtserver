@@ -2,14 +2,17 @@
 
 > Status: design. Implemented so far: the binary encoding and client
 > protocol ([protocol.md](protocol.md)), and in the core process the gateway
-> over TCP and WebSocket with session resume, the in-process message bus, the
-> router, the room registry with the room directory in Redis, the store API
-> on Postgres served over a Unix socket, and the game contract
-> ([game-contract.md](game-contract.md)) with both runtimes, game processes
-> and WASM modules on wazero, the Go SDK and a tic-tac-toe example that
-> builds as either, and the lobby ([lobby.md](lobby.md)): room settings,
-> room and user variables, messaging and matchmaking. UDP and game and core
-> updates are not built yet, and nothing feeds presence yet.
+> over TCP and WebSocket with session resume and UDP datagrams beside a
+> session, the in-process message bus, the router, the room registry with
+> the room directory in Redis, the store API on Postgres served over a Unix
+> socket, and the game contract ([game-contract.md](game-contract.md)) with
+> both runtimes, game processes and WASM modules on wazero, the Go SDK and a
+> tic-tac-toe example that builds as either, the lobby ([lobby.md](lobby.md)):
+> room settings, room and user variables, messaging and matchmaking, and
+> real-time play ([real-time.md](real-time.md)): ticks with batched
+> messages, unreliable state over UDP and an arena example with a load
+> test. Game and core updates are not built yet, and nothing feeds presence
+> yet.
 
 gopherserver is a multiplayer game server written in Go. Games plug in and out
 at runtime, written in any language, and the server is updated without
@@ -55,7 +58,9 @@ clients ──TCP / WebSocket / UDP── core process
 
 ## Core process
 
-- **Gateway** accepts client connections over TCP, WebSocket and UDP. Each
+- **Gateway** accepts client connections over TCP and WebSocket, and a
+  session can bind UDP beside its connection for one-way real-time
+  messages, each datagram authenticated with a key of that binding. Each
   session has a resume token, so a client that reconnects continues its session
   instead of starting over. Session resume is part of the protocol from the
   start, because every planned restart relies on it. At shutdown the gateway
@@ -117,7 +122,11 @@ it wants ticks.
 The host drives time. A real-time game asks for a tick rate and gets one tick
 event per room per tick, with that tick's one-way player messages batched into
 it, so a game process gets one call per tick, not one per message. A turn-based game
-asks for no ticks and reacts to messages and timers only.
+asks for no ticks and reacts to messages and timers only. A game sends
+state that the next tick replaces unreliably: in UDP datagrams to clients
+that bound UDP, dropped rather than waited for when a client is busy.
+[real-time.md](real-time.md) has the load test and its numbers for both
+runtimes.
 
 ## Data
 

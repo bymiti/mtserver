@@ -87,7 +87,7 @@ func (mc *msgConn) send(m protocol.Message) (uint64, <-chan protocol.Message, er
 // call sends a request and waits for its answer. An error answer is
 // returned as an *Error.
 func (mc *msgConn) call(ctx context.Context, target protocol.Target, name string, body any) (any, error) {
-	_, ch, err := mc.send(protocol.Message{Kind: protocol.KindRequest, Target: target, Name: name, Body: body})
+	id, ch, err := mc.send(protocol.Message{Kind: protocol.KindRequest, Target: target, Name: name, Body: body})
 	if err != nil {
 		return nil, err
 	}
@@ -96,6 +96,11 @@ func (mc *msgConn) call(ctx context.Context, target protocol.Target, name string
 	select {
 	case m, ok = <-ch:
 	case <-ctx.Done():
+		// A late answer finds no caller and is dropped; the connection
+		// carries on for every other call.
+		mc.pmu.Lock()
+		delete(mc.pending, id)
+		mc.pmu.Unlock()
 		return nil, ctx.Err()
 	}
 	if !ok {

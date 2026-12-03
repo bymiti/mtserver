@@ -89,7 +89,13 @@ func (s *Store) call(ctx context.Context, name string, body any) (any, error) {
 	case errors.As(err, &e) && e.Code == CodeNotFound && name == "store.get":
 		return nil, ErrNotFound
 	case err != nil && !errors.As(err, &e):
-		s.drop(conn) // the connection is in an unknown state
+		// A call that ended with its context, or was never sent, leaves the
+		// connection as it was: answers are matched by ID, so a late one is
+		// dropped. A failed write or read has closed the connection, and a
+		// closed one is dropped so the next call reconnects.
+		if !errors.Is(err, ErrUnsendable) && (ctx.Err() == nil || !errors.Is(err, ctx.Err())) {
+			s.drop(conn)
+		}
 		return nil, fmt.Errorf("sdk: store %s: %w", name, err)
 	}
 	return out, err

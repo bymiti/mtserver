@@ -104,4 +104,59 @@ func TestStore(t *testing.T) {
 	if _, err := newStore(game, "").Get(ctx, "x"); !errors.Is(err, ErrNoStore) {
 		t.Fatalf("Get without a store socket: %v, want ErrNoStore", err)
 	}
+
+	// A call that times out leaves the shared connection to the calls
+	// still waiting on it: with the "held" row locked, a write to it times
+	// out, a read queued behind it still gets its answer once the lock
+	// goes, and the timed-out write commits all the same.
+	if err := s.Put(ctx, "held", uint64(1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put(ctx, "free", uint64(2)); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, "SELECT 1 FROM game_values WHERE game = $1 AND key = 'held' FOR UPDATE", game); err != nil {
+		t.Fatal(err)
+	}
+	conn := s.conn
+	short, cancelShort := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancelShort()
+	putDone := make(chan error, 1)
+	go func() { putDone <- s.Put(short, "held", uint64(3)) }()
+	time.Sleep(50 * time.Millisecond) // the write is on the wire first
+	type result struct {
+		v   any
+		err error
+	}
+	getDone := make(chan result, 1)
+	go func() {
+		v, err := s.Get(ctx, "free")
+		getDone <- result{v, err}
+	}()
+	if err := <-putDone; !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Put on a locked row: %v, want a deadline error", err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if r := <-getDone; r.err != nil || r.v != uint64(2) {
+		t.Fatalf("Get behind a timed-out call = %v, %v; want 2", r.v, r.err)
+	}
+	if got, err := s.Get(ctx, "held"); err != nil || got != uint64(3) {
+		t.Fatalf("the timed-out write: Get = %v, %v; want 3", got, err)
+	}
+	if s.conn != conn {
+		t.Fatal("a timed-out call replaced the store connection")
+	}
+	conn.pmu.Lock()
+	pending := len(conn.pending)
+	conn.pmu.Unlock()
+	if pending != 0 {
+		t.Fatalf("%d calls still pending after every answer came", pending)
+	}
 }

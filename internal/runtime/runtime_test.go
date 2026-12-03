@@ -180,6 +180,39 @@ func TestTicksBatchMessages(t *testing.T) {
 	})
 }
 
+// TestUnreliableHostCalls checks that send and broadcast marked
+// unreliable reach the players as unreliable envelopes, after which the
+// game's answer arrives.
+func TestUnreliableHostCalls(t *testing.T) {
+	bothKinds(t, func(t *testing.T, spec specFunc) {
+		e := startRuntime(t, spec(1, "probe", 0))
+		ada := e.player(t, "ada")
+		room := bus.Room(ada.createRoom(1, nil))
+		id, err := ada.publish(room, protocol.KindRequest, "blast", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"one", "all"} {
+			select {
+			case env := <-ada.sub.C():
+				if !env.Unreliable || env.Message.Name != "blasted" || env.Message.Body != want {
+					t.Fatalf("got %+v, unreliable %v; want unreliable %q", env.Message, env.Unreliable, want)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("nothing arrived")
+			}
+		}
+		select {
+		case env := <-ada.sub.C():
+			if env.Unreliable || env.Message.ReplyTo != id || env.Message.Kind != protocol.KindReply {
+				t.Fatalf("got %+v, want the reply", env.Message)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("no reply")
+		}
+	})
+}
+
 // TestSessionEndedLeavesRooms checks that an ended session's player leaves
 // its rooms.
 func TestSessionEndedLeavesRooms(t *testing.T) {

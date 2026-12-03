@@ -94,6 +94,11 @@ func (p *room) Message(player, name string, body any) (any, error) {
 	case "send":
 		to, _ := args["to"].(string)
 		return nil, p.r.Send(to, "note", args["text"])
+	case "blast":
+		if err := p.r.SendUnreliable(player, "blasted", "one"); err != nil {
+			return nil, err
+		}
+		return nil, p.r.BroadcastUnreliable("blasted", "all")
 	case "close":
 		return nil, p.r.Close("asked")
 	case "log":

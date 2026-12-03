@@ -299,25 +299,49 @@ func (r *room) notify(name string, body any) error {
 	return err
 }
 
-// send delivers a message from the room to one member and reports whether
-// the player is a member.
-func (r *room) send(player, name string, body any) bool {
+// send delivers a message from the room to one member, unreliably when
+// asked, and reports whether the player is a member.
+func (r *room) send(player, name string, body any, unreliable bool) bool {
 	if !r.isMember(player) {
 		return false
 	}
-	r.deliver(player, protocol.Message{Kind: protocol.KindMessage, Name: name, Body: body})
+	m := protocol.Message{Kind: protocol.KindMessage, Name: name, Body: body}
+	if unreliable {
+		r.deliverUnreliable(player, m)
+	} else {
+		r.deliver(player, m)
+	}
 	return true
 }
 
 // broadcast delivers a message from the room to every member not in except.
 func (r *room) broadcast(name string, body any, except []string) {
+	for _, p := range r.recipients(except) {
+		r.deliver(p, protocol.Message{Kind: protocol.KindMessage, Name: name, Body: body})
+	}
+}
+
+// broadcastUnreliable is broadcast for a message that may be lost: it
+// never waits on a busy player, so a slow client cannot hold up the room.
+func (r *room) broadcastUnreliable(name string, body any, except []string) {
+	for _, p := range r.recipients(except) {
+		r.deliverUnreliable(p, protocol.Message{Kind: protocol.KindMessage, Name: name, Body: body})
+	}
+}
+
+// recipients returns the members not in except.
+func (r *room) recipients(except []string) []string {
 	r.mu.Lock()
 	players := slices.Sorted(maps.Keys(r.members))
 	r.mu.Unlock()
-	for _, p := range players {
-		if !slices.Contains(except, p) {
-			r.deliver(p, protocol.Message{Kind: protocol.KindMessage, Name: name, Body: body})
-		}
+	return slices.DeleteFunc(players, func(p string) bool { return slices.Contains(except, p) })
+}
+
+// deliverUnreliable delivers m to session without waiting; the session
+// sends it in a datagram when it can, and drops it when it is busy.
+func (r *room) deliverUnreliable(session string, m protocol.Message) {
+	if err := r.g.rt.router.ToClientUnreliable(r.address(), session, m); err != nil {
+		r.g.log.Debug("unreliable message to player not delivered", "room", r.id, "player", session, "err", err)
 	}
 }
 

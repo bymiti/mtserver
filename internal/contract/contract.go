@@ -59,10 +59,12 @@ const (
 // Host calls, sent by a game to the core.
 const (
 	// Send sends a message to one player of a room: message, room target,
-	// {player, name, body}.
+	// {player, name, body} and optionally {unreliable: true}, which sends
+	// it in a datagram when the player's client has bound one.
 	Send = "send"
 	// Broadcast sends a message to every player of a room: message, room
-	// target, {name, body} and optionally {except: [players]}.
+	// target, {name, body} and optionally {except: [players]} and
+	// {unreliable: true}, as for Send.
 	Broadcast = "broadcast"
 	// SetTimer sets a one-shot timer: request, room target, {name,
 	// delay_ms} → {timer}.

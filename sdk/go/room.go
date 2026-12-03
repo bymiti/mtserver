@@ -57,6 +57,27 @@ func (r *Room) Broadcast(name string, body any, except ...string) error {
 	return r.host.notify(r.id, contract.Broadcast, args)
 }
 
+// SendUnreliable sends a message to one player as Send does, in a
+// datagram when the player's client has bound one. Such a message may be
+// lost or arrive out of order, and the server drops it rather than wait
+// for a busy client, so it suits state that the next tick replaces. A
+// client without a binding, or a message too large for a datagram, gets
+// it over its connection.
+func (r *Room) SendUnreliable(player, name string, body any) error {
+	return r.host.notify(r.id, contract.Send,
+		map[string]any{"player": player, "name": name, "body": body, "unreliable": true})
+}
+
+// BroadcastUnreliable sends a message to every player of the room except
+// the players listed in except, unreliably, as SendUnreliable does.
+func (r *Room) BroadcastUnreliable(name string, body any, except ...string) error {
+	args := map[string]any{"name": name, "body": body, "unreliable": true}
+	if len(except) > 0 {
+		args["except"] = contract.StringsValue(except)
+	}
+	return r.host.notify(r.id, contract.Broadcast, args)
+}
+
 // SetTimer sets a one-shot timer that fires after delay, rounded down to
 // milliseconds, and returns its ID. The room's TimerHandler gets it with
 // name.

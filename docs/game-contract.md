@@ -86,8 +86,8 @@ room of this game that is open.
 
 | Name | Kind | Body | Reply |
 |---|---|---|---|
-| `send` | message | `player`, `name`, `body` | |
-| `broadcast` | message | `name`, `body`, optional `except` (array of players) | |
+| `send` | message | `player`, `name`, `body`, optional `unreliable` (bool) | |
+| `broadcast` | message | `name`, `body`, optional `except` (array of players), optional `unreliable` | |
 | `timer.set` | request | `name`, `delay_ms` (uint, at most one day) | `timer` (uint) |
 | `timer.cancel` | request | `timer` | `cancelled` (bool): false when it had fired already |
 | `log` | message | `level` (`debug`, `info`, `warn` or `error`), `message`; room target optional | |
@@ -96,6 +96,13 @@ room of this game that is open.
 
 - `send` and `broadcast` reach the players as messages from the room, with
   the given name and body.
+- With `unreliable` true, a player whose client has bound UDP gets the
+  message in a datagram when it fits ([protocol.md](protocol.md#datagrams)),
+  and any other player gets it on its connection. Such a message may be
+  lost or arrive out of order, and a client too busy to take it at once
+  drops it, so one slow client cannot hold up the room. It suits state that
+  the next tick replaces. A client's one-way messages that come in
+  datagrams reach the game as any other, in a tick or as `player.message`.
 - `room.vars.set` changes the room's variables and tells its players, as
   [lobby.md](lobby.md#variables) says; a bad change is a `bad_request`.
 - A timer fires once, as a `timer` event, unless cancelled first.

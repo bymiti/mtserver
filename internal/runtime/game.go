@@ -510,19 +510,23 @@ func (g *game) hostCall(r *room, m protocol.Message) (body any, eb *protocol.Err
 	a := contract.ReadArgs(m.Body)
 	switch m.Name {
 	case contract.Send:
-		player, name, body := a.Str("player"), a.Str("name"), a.Any("body")
+		player, name, body, unreliable := a.Str("player"), a.Str("name"), a.Any("body"), a.OptBool("unreliable")
 		if a.Err != nil {
 			return nil, fail(protocol.CodeBadRequest, a.Err.Error())
 		}
-		if !r.send(player, name, body) {
+		if !r.send(player, name, body, unreliable) {
 			return nil, fail(protocol.CodeNotFound, "the player is not in the room")
 		}
 	case contract.Broadcast:
-		name, body, except := a.Str("name"), a.Any("body"), a.Strings("except")
+		name, body, except, unreliable := a.Str("name"), a.Any("body"), a.Strings("except"), a.OptBool("unreliable")
 		if a.Err != nil {
 			return nil, fail(protocol.CodeBadRequest, a.Err.Error())
 		}
-		r.broadcast(name, body, except)
+		if unreliable {
+			r.broadcastUnreliable(name, body, except)
+		} else {
+			r.broadcast(name, body, except)
+		}
 	case contract.SetTimer:
 		name, delay := a.Str("name"), a.Uint("delay_ms")
 		if a.Err == nil && delay > uint64(24*time.Hour/time.Millisecond) {

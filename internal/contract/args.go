@@ -65,6 +65,22 @@ func (a *Args) OptStr(key string) (string, bool) {
 	return s, ok
 }
 
+// OptBool returns the boolean under key; a missing key is false.
+func (a *Args) OptBool(key string) bool {
+	if a.Err != nil {
+		return false
+	}
+	v, ok := a.m[key]
+	if !ok {
+		return false
+	}
+	b, ok := v.(bool)
+	if !ok {
+		a.fail(key, "is not a boolean")
+	}
+	return b
+}
+
 // Uint returns the non-negative integer under key, which must be present.
 // It accepts the wire's uint and int types.
 func (a *Args) Uint(key string) uint64 {

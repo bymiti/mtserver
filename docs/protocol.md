@@ -199,6 +199,9 @@ and `name` are all zero or empty. Kinds 5 to 8 are **session** messages.
   it reports a failure that answers no request, such as a room failing to
   handle a one-way message. It is numbered, acknowledged and replayed on
   resume like any session message.
+- A session message larger than the client's `max_frame` is not sent. The
+  client gets an `internal` error with `details` set to `{"size": its size}`
+  in its place, answering the request when the message was a reply.
 - An error with `id` 0 belongs to the connection, not the session, and is not
   replayed on resume; handshake failures are sent this way.
 
@@ -305,7 +308,8 @@ Rules:
   token a resume used keeps working until the client sends its first message
   on the resumed connection, so a client that loses the connection before the
   resumed reply arrives can resume again with it. After that only the new
-  token works. A token is opaque to the client.
+  token works, so the client sends nothing on a resumed connection until it
+  has read **resumed**. A token is opaque to the client.
 - **Replay.** Each side keeps the session messages it sent until the peer
   acknowledges them. After a resume, each side resends, in order, every
   session message with an `id` greater than the peer's `last_received`, then

@@ -66,6 +66,13 @@ Sent by the core to the game. All carry a room target.
   arrive in that tick's `messages`, in order, instead of as
   `player.message`; requests still arrive at once as `player.message`. A
   game with no ticks reacts to messages and timers only.
+- **Size.** An event must fit the connection's frame limit once encoded.
+  When a client's message would not, as a `player.message` or as the
+  `options` of `room.created`, or nests too deeply once wrapped, the client
+  gets `bad_request` and nothing reaches the game. A tick takes a one-way
+  message only while the tick still fits the frame limit and the
+  encoding's value limit; past either, the sender gets `rate_limited` for
+  that message and may send it again after the tick.
 - An error answer reaches the client with its code and message. A code that
   would end a client's connection, such as `bad_frame`, reaches it as
   `internal`.
@@ -87,6 +94,9 @@ room of this game that is open.
 - `send` and `broadcast` reach the players as messages from the room, with
   the given name and body.
 - A timer fires once, as a `timer` event, unless cancelled first.
+- A host call or answer must fit the frame limit too. The Go SDK refuses
+  one that does not with `ErrUnsendable` and keeps the connection; an
+  answer it cannot send goes out as an `internal` error instead.
 - `send`, `broadcast`, `log` and `room.close` may also be sent as requests,
   and are then answered with null or an error (`not_found` for a player not
   in the room or a room that is not open, `bad_request` for a bad body).

@@ -9,11 +9,25 @@ import (
 
 	"github.com/goforgames/gopherserver/internal/protocol"
 	"github.com/goforgames/gopherserver/internal/transport"
+	"github.com/goforgames/gopherserver/pkg/wire"
 )
+
+// gameMaxFrame is the largest frame payload either side of a game
+// connection accepts: the protocol's default limit, as no handshake
+// settles another.
+const gameMaxFrame = wire.DefaultMaxFrame
 
 // errConnLost reports a call whose game connection closed before the
 // answer came.
 var errConnLost = errors.New("runtime: game connection lost")
+
+// errUnsendable reports a message that cannot go to the game: it does not
+// encode, or its encoding is over gameMaxFrame. Nothing was sent, and the
+// connection stays up.
+var errUnsendable = errors.New("runtime: message cannot be sent to the game")
+
+// unsendableText tells a client that what it sent cannot reach the game.
+const unsendableText = "the message is too large or too deeply nested for the game"
 
 // gameConn is the core's side of one game socket connection. Both sides
 // send requests, replies, messages and errors, each numbering what it
@@ -47,16 +61,21 @@ func newGameConn(t transport.Conn, writeTimeout time.Duration) *gameConn {
 }
 
 // write numbers m and sends it. register, when set, runs with the ID
-// before the write, so an answer cannot arrive before it is expected.
+// before the write, so an answer cannot arrive before it is expected. A
+// message that cannot be sent fails with errUnsendable, uses no ID and
+// leaves the connection up; only a failed write drops it.
 func (c *gameConn) write(m protocol.Message, register func(id uint64)) error {
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
-	c.lastID++
-	m.ID = c.lastID
+	m.ID = c.lastID + 1
 	payload, err := m.Marshal()
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errUnsendable, err)
 	}
+	if len(payload) > gameMaxFrame {
+		return fmt.Errorf("%w: %d bytes, over the %d the connection carries", errUnsendable, len(payload), gameMaxFrame)
+	}
+	c.lastID = m.ID
 	if register != nil {
 		register(m.ID)
 	}

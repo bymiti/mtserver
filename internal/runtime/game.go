@@ -405,6 +405,8 @@ func (g *game) errorFor(err error) protocol.ErrorBody {
 			return protocol.ErrorBody{Code: protocol.CodeInternal, Text: "the game failed"}
 		}
 		return eb
+	case errors.Is(err, errUnsendable):
+		return protocol.ErrorBody{Code: protocol.CodeBadRequest, Text: unsendableText}
 	case errors.Is(err, errConnLost):
 		return protocol.ErrorBody{Code: protocol.CodeInternal, Text: "the game is not running"}
 	case errors.Is(err, context.DeadlineExceeded):

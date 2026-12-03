@@ -147,7 +147,15 @@ func (s *session) reply(m protocol.Message, body any, err error) {
 		out = protocol.Message{Kind: protocol.KindError, ReplyTo: m.ID, Target: m.Target,
 			Body: protocol.ErrorBody{Code: protocol.Code(e.Code), Text: e.Message}.Body()}
 	}
-	if _, err := s.conn.send(out); err != nil {
+	_, _, err = s.conn.send(out)
+	if errors.Is(err, ErrUnsendable) && out.Kind == protocol.KindReply {
+		// The core is still waiting for an answer, so it gets an error.
+		s.logger.Error("answer not sent", "event", m.Name, "room", m.Target.ID, "err", err)
+		out = protocol.Message{Kind: protocol.KindError, ReplyTo: m.ID, Target: m.Target,
+			Body: protocol.ErrorBody{Code: protocol.CodeInternal, Text: "the game's answer is too large"}.Body()}
+		_, _, err = s.conn.send(out)
+	}
+	if err != nil {
 		s.logger.Debug("answer not sent", "event", m.Name, "err", err)
 	}
 }
@@ -159,7 +167,7 @@ func (s *session) call(ctx context.Context, room uint64, name string, body any) 
 
 // notify implements host.
 func (s *session) notify(room uint64, name string, body any) error {
-	_, err := s.conn.send(protocol.Message{Kind: protocol.KindMessage,
+	_, _, err := s.conn.send(protocol.Message{Kind: protocol.KindMessage,
 		Target: protocol.Target{Type: protocol.TargetRoom, ID: room}, Name: name, Body: body})
 	return err
 }

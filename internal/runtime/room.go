@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"sync"
@@ -85,13 +86,13 @@ func (r *room) run() {
 		defer t.Stop()
 		tickC = t.C
 	}
-	var batch []any
+	batch := newTickBatch(r.target())
 	var ticks uint64
 	for {
 		var closing *closeRoom
 		select {
 		case e := <-r.sub.C():
-			closing = r.client(e, &batch)
+			closing = r.client(e, batch)
 		case <-r.events.signal:
 			for _, ev := range r.events.take() {
 				// A lost game wins over any other reason: the game can no
@@ -102,11 +103,10 @@ func (r *room) run() {
 			}
 		case <-tickC:
 			ticks++
-			if batch == nil {
-				batch = []any{}
+			m := tickMessage(r.target(), ticks, batch.take())
+			if err := r.conn.write(m, nil); err != nil {
+				r.g.log.Debug("tick to game failed", "room", r.id, "err", err)
 			}
-			r.notify(contract.Tick, map[string]any{"tick": ticks, "messages": batch})
-			batch = nil
 		}
 		if closing != nil {
 			r.finish(*closing)
@@ -116,7 +116,7 @@ func (r *room) run() {
 }
 
 // client handles one message a client sent to the room.
-func (r *room) client(e bus.Envelope, batch *[]any) *closeRoom {
+func (r *room) client(e bus.Envelope, batch *tickBatch) *closeRoom {
 	session, ok := e.From.SessionID()
 	m := e.Message
 	if !ok || (m.Kind != protocol.KindRequest && m.Kind != protocol.KindMessage) {
@@ -160,9 +160,13 @@ func (r *room) client(e bus.Envelope, batch *[]any) *closeRoom {
 	body := map[string]any{"player": session, "name": m.Name, "body": m.Body}
 	switch {
 	case m.Kind == protocol.KindMessage && r.tick > 0:
-		*batch = append(*batch, body)
+		if eb := batch.add(body); eb != nil {
+			r.g.rt.answerError(e, *eb)
+		}
 	case m.Kind == protocol.KindMessage:
-		r.notify(contract.PlayerMessage, body)
+		if err := r.notify(contract.PlayerMessage, body); errors.Is(err, errUnsendable) {
+			r.g.rt.answerError(e, r.g.errorFor(err))
+		}
 	default:
 		reply, err := r.call(contract.PlayerMessage, body)
 		if err != nil {
@@ -194,7 +198,7 @@ func (r *room) event(ev any) *closeRoom {
 		delete(r.timers, ev.id)
 		r.mu.Unlock()
 		if live {
-			r.notify(contract.Timer, map[string]any{"timer": ev.id, "name": ev.name})
+			_ = r.notify(contract.Timer, map[string]any{"timer": ev.id, "name": ev.name})
 		}
 	case closeRoom:
 		return &ev
@@ -232,7 +236,7 @@ func (r *room) leave(session string) (empty bool) {
 	n := len(r.members)
 	r.mu.Unlock()
 	r.g.rt.cfg.Registry.SetPlayers(r.id, n)
-	r.notify(contract.PlayerLeft, map[string]any{"player": session})
+	_ = r.notify(contract.PlayerLeft, map[string]any{"player": session})
 	return n == 0
 }
 
@@ -251,11 +255,14 @@ func (r *room) call(name string, body any) (any, error) {
 }
 
 // notify sends the game a message about the room. A lost connection
-// closes the room through the game, so a failure here needs no handling.
-func (r *room) notify(name string, body any) {
-	if err := r.conn.notify(r.target(), name, body); err != nil {
+// closes the room through the game, so only errUnsendable may need
+// handling by the caller.
+func (r *room) notify(name string, body any) error {
+	err := r.conn.notify(r.target(), name, body)
+	if err != nil {
 		r.g.log.Debug("message to game failed", "room", r.id, "event", name, "err", err)
 	}
+	return err
 }
 
 // send delivers a message from the room to one member and reports whether

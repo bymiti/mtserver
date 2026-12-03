@@ -3,6 +3,7 @@ package sdk
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"sync"
 	"time"
@@ -16,6 +17,11 @@ const writeTimeout = 10 * time.Second
 
 // errClosed reports a call whose connection closed before the answer.
 var errClosed = errors.New("sdk: connection closed")
+
+// ErrUnsendable reports a message that cannot be sent: it does not encode,
+// or its encoding is larger than the connection's frame limit. Nothing was
+// sent, and the connection stays up.
+var ErrUnsendable = errors.New("sdk: message cannot be sent")
 
 // msgConn sends and receives protocol messages over a Unix socket
 // connection, numbering what it sends from 1. One goroutine reads; any
@@ -43,23 +49,29 @@ func newMsgConn(c net.Conn) *msgConn {
 }
 
 // send numbers and writes m. When m is a request, the returned channel
-// receives its answer, and is closed if the connection closes first.
-func (mc *msgConn) send(m protocol.Message) (<-chan protocol.Message, error) {
+// receives its answer, and is closed if the connection closes first. A
+// message that cannot be sent fails with ErrUnsendable and uses no ID;
+// only a failed write closes the connection.
+func (mc *msgConn) send(m protocol.Message) (uint64, <-chan protocol.Message, error) {
 	mc.wmu.Lock()
 	defer mc.wmu.Unlock()
-	mc.lastID++
-	m.ID = mc.lastID
+	m.ID = mc.lastID + 1
 	payload, err := m.Marshal()
 	if err != nil {
-		return nil, err
+		return 0, nil, fmt.Errorf("%w: %w", ErrUnsendable, err)
 	}
+	if len(payload) > wire.DefaultMaxFrame {
+		return 0, nil, fmt.Errorf("%w: %d bytes, over the %d the connection carries",
+			ErrUnsendable, len(payload), wire.DefaultMaxFrame)
+	}
+	mc.lastID = m.ID
 	var ch chan protocol.Message
 	if m.Kind == protocol.KindRequest {
 		ch = make(chan protocol.Message, 1)
 		mc.pmu.Lock()
 		if mc.closed {
 			mc.pmu.Unlock()
-			return nil, errClosed
+			return 0, nil, errClosed
 		}
 		mc.pending[m.ID] = ch
 		mc.pmu.Unlock()
@@ -67,15 +79,15 @@ func (mc *msgConn) send(m protocol.Message) (<-chan protocol.Message, error) {
 	_ = mc.c.SetWriteDeadline(time.Now().Add(writeTimeout))
 	if err := mc.fw.WriteFrame(payload); err != nil {
 		mc.close()
-		return nil, err
+		return 0, nil, err
 	}
-	return ch, nil
+	return m.ID, ch, nil
 }
 
 // call sends a request and waits for its answer. An error answer is
 // returned as an *Error.
 func (mc *msgConn) call(ctx context.Context, target protocol.Target, name string, body any) (any, error) {
-	ch, err := mc.send(protocol.Message{Kind: protocol.KindRequest, Target: target, Name: name, Body: body})
+	_, ch, err := mc.send(protocol.Message{Kind: protocol.KindRequest, Target: target, Name: name, Body: body})
 	if err != nil {
 		return nil, err
 	}

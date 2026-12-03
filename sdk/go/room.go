@@ -41,6 +41,8 @@ func (r *Room) Context() context.Context { return r.ctx }
 func (r *Room) Store() *Store { return r.store }
 
 // Send sends a message named name with body to one player of the room.
+// A body too large or too deeply nested to send fails with ErrUnsendable,
+// as with Broadcast, and the game's connection stays up.
 func (r *Room) Send(player, name string, body any) error {
 	return r.host.notify(r.id, contract.Send, map[string]any{"player": player, "name": name, "body": body})
 }

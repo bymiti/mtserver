@@ -2,9 +2,11 @@
 
 > Status: design. Implemented so far: the binary encoding and client
 > protocol ([protocol.md](protocol.md)), and in the core process the gateway
-> over TCP and WebSocket with session resume, the in-process message bus and
-> the router. UDP, the room registry, the store API and the game runtimes
-> are not built yet.
+> over TCP and WebSocket with session resume, the in-process message bus, the
+> router, the store API on Postgres served over a Unix socket, and presence
+> and the room directory in Redis. UDP, the room registry and the game
+> runtimes are not built yet, so nothing feeds presence or the room
+> directory yet.
 
 gopherserver is a multiplayer game server written in Go. Games plug in and out
 at runtime, written in any language, and the server is updated without
@@ -107,8 +109,38 @@ asks for no ticks and reacts to messages and timers only.
 | Redis | Session and resume tokens, session state saved across a core restart, presence, the room directory, rate limits, caches | Mostly. It holds nothing that cannot be rebuilt or re-created |
 | Game memory | Live match state | No |
 
+The core applies its Postgres migrations, embedded in the binary, when it
+starts.
+
 Redis pub/sub or streams are also a candidate for the networked message bus
 later.
+
+### Store API
+
+Games reach the store over a Unix socket, set by
+`GOPHERSERVER_STORE_SOCKET`. The socket carries the protocol's frames and
+request, reply and error messages ([protocol.md](protocol.md)) with no
+handshake. Each request is answered once its store call has returned, so the
+reply to a write means Postgres has committed it. Values are any value of the
+binary encoding and read back with the same types.
+
+| Request | Body | Reply |
+|---|---|---|
+| `store.put` | `game`, `key`, `value` | null |
+| `store.get` | `game`, `key` | `value`, or a `not_found` error |
+| `store.delete` | `game`, `key` | `deleted` (bool) |
+| `player.put` | `id`, `name`, `data` | null |
+| `player.get` | `id` | `id`, `name`, `data` |
+| `match.put` | `game`, `room` (uint), `players` (strings), `result`, optional `ended_at` (int, Unix ms) | `id` (uint) |
+| `match.get` | `id` | `id`, `game`, `room`, `players`, `result`, `ended_at` |
+
+Keys live in a namespace per game name. Player records are shared by every
+game. Bad arguments get `bad_request`, an unknown request name `not_found`.
+
+Presence maps each online player to its session, and the room directory
+lists each room with its game, game version, location and player count,
+by room ID and by game. Both entries expire unless their owner refreshes
+them, so a crashed core leaves nothing behind for long.
 
 ## Updates
 

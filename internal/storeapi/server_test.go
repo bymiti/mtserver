@@ -1,0 +1,260 @@
+package storeapi
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+	"time"
+
+	"go.uber.org/goleak"
+
+	"github.com/goforgames/gopherserver/internal/protocol"
+	"github.com/goforgames/gopherserver/internal/store"
+	"github.com/goforgames/gopherserver/internal/transport"
+)
+
+func TestMain(m *testing.M) {
+	goleak.VerifyTestMain(m)
+}
+
+// runID sets this run's rows apart from other runs on the same database.
+var runID = rand.Text()[:12]
+
+func testContext(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+// socketPath returns a socket path in a new short temporary directory, as
+// Unix socket paths are limited to about 100 bytes.
+func socketPath(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "gs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return filepath.Join(dir, "store.sock")
+}
+
+// startServer serves the store API on a fresh socket and returns its path
+// and a game name unique to the test, whose rows are deleted at the end.
+func startServer(t *testing.T) (path, game string) {
+	t.Helper()
+	url := os.Getenv("GOPHERSERVER_TEST_POSTGRES_URL")
+	if url == "" {
+		t.Skip("GOPHERSERVER_TEST_POSTGRES_URL is not set")
+	}
+	pool, err := store.OpenPostgres(testContext(t), url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	if err := store.Migrate(testContext(t), pool); err != nil {
+		t.Fatal(err)
+	}
+	game = "test-" + runID + "-storeapi"
+	t.Cleanup(func() {
+		ctx := context.Background()
+		_, _ = pool.Exec(ctx, "DELETE FROM game_values WHERE game = $1", game)
+		_, _ = pool.Exec(ctx, "DELETE FROM match_results WHERE game = $1", game)
+		_, _ = pool.Exec(ctx, "DELETE FROM players WHERE id = $1", game)
+	})
+
+	path = socketPath(t)
+	ln, err := Listen(testContext(t), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	srv := NewServer(store.New(pool), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	go func() { done <- srv.Serve(ctx, ln) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("Serve: %v", err)
+		}
+	})
+	return path, game
+}
+
+func dial(t *testing.T, path string) *Client {
+	t.Helper()
+	c, err := Dial(testContext(t), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	return c
+}
+
+func TestCalls(t *testing.T) {
+	path, game := startServer(t)
+	c := dial(t, path)
+	ctx := testContext(t)
+
+	call := func(name string, body map[string]any) any {
+		t.Helper()
+		got, err := c.Call(ctx, name, body)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		return got
+	}
+
+	value := map[string]any{"hp": int64(9), "tags": []any{"a", []byte{1}}}
+	if got := call(CallPut, map[string]any{"game": game, "key": "k", "value": value}); got != nil {
+		t.Fatalf("put replied %#v", got)
+	}
+	if got := call(CallGet, map[string]any{"game": game, "key": "k"}); !reflect.DeepEqual(got, map[string]any{"value": value}) {
+		t.Fatalf("get replied %#v", got)
+	}
+	if got := call(CallDelete, map[string]any{"game": game, "key": "k"}); !reflect.DeepEqual(got, map[string]any{"deleted": true}) {
+		t.Fatalf("delete replied %#v", got)
+	}
+
+	player := map[string]any{"id": game, "name": "Ada", "data": map[string]any{"coins": uint64(3)}}
+	call(CallPutPlayer, player)
+	if got := call(CallGetPlayer, map[string]any{"id": game}); !reflect.DeepEqual(got, player) {
+		t.Fatalf("player.get replied %#v", got)
+	}
+
+	match := map[string]any{
+		"game": game, "room": uint64(5), "players": []any{"p1", "p2"},
+		"result": map[string]any{"winner": "p2"}, "ended_at": int64(1764756000000),
+	}
+	got := call(CallPutMatch, match).(map[string]any)
+	id, ok := got["id"].(uint64)
+	if !ok || id == 0 {
+		t.Fatalf("match.put replied %#v", got)
+	}
+	match["id"] = id
+	if got := call(CallGetMatch, map[string]any{"id": id}); !reflect.DeepEqual(got, match) {
+		t.Fatalf("match.get replied %#v, want %#v", got, match)
+	}
+}
+
+func TestCallErrors(t *testing.T) {
+	path, game := startServer(t)
+	c := dial(t, path)
+	ctx := testContext(t)
+
+	cases := []struct {
+		name string
+		body any
+		code protocol.Code
+	}{
+		{"no.such.call", map[string]any{}, protocol.CodeNotFound},
+		{CallGet, "not a map", protocol.CodeBadRequest},
+		{CallGet, map[string]any{"game": game}, protocol.CodeBadRequest},
+		{CallGet, map[string]any{"game": game, "key": uint64(1)}, protocol.CodeBadRequest},
+		{CallGet, map[string]any{"game": game, "key": "missing"}, protocol.CodeNotFound},
+		{CallPut, map[string]any{"game": "", "key": "k"}, protocol.CodeBadRequest},
+		{CallPutMatch, map[string]any{"game": game, "room": uint64(1), "players": []any{uint64(1)}}, protocol.CodeBadRequest},
+		{CallGetMatch, map[string]any{"id": uint64(1 << 63)}, protocol.CodeNotFound},
+	}
+	for _, tc := range cases {
+		_, err := c.Call(ctx, tc.name, tc.body)
+		var e protocol.ErrorBody
+		if !errors.As(err, &e) || e.Code != tc.code {
+			t.Errorf("%s %v: err = %v, want code %s", tc.name, tc.body, err, tc.code)
+		}
+	}
+	// The connection stays usable after errors.
+	if _, err := c.Call(ctx, CallPut, map[string]any{"game": game, "key": "k", "value": nil}); err != nil {
+		t.Fatalf("put after errors: %v", err)
+	}
+}
+
+func TestNonRequestEndsTheConnection(t *testing.T) {
+	path, _ := startServer(t)
+	ctx := testContext(t)
+	var d net.Dialer
+	nc, err := d.DialContext(ctx, "unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := transport.NewStream(nc)
+	defer func() { _ = conn.Close() }()
+
+	out, err := (&protocol.Message{Kind: protocol.KindMessage, ID: 1, Name: "x"}).Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Write(ctx, out); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := conn.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := protocol.Unmarshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e, err := protocol.ParseError(m); err != nil || e.Code != protocol.CodeProtocolViolation {
+		t.Fatalf("answer = %+v, %v", m, err)
+	}
+	if _, err := conn.Read(ctx); err == nil {
+		t.Fatal("connection still open")
+	}
+}
+
+func TestListenRemovesStaleSocket(t *testing.T) {
+	path := socketPath(t)
+	ctx := testContext(t)
+
+	// A socket file nobody listens on, as a killed server leaves behind.
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln.SetUnlinkOnClose(false)
+	_ = ln.Close()
+	if _, err := os.Lstat(path); err != nil {
+		t.Fatalf("stale socket missing: %v", err)
+	}
+
+	ln2, err := Listen(ctx, path)
+	if err != nil {
+		t.Fatalf("Listen over a stale socket: %v", err)
+	}
+	defer func() { _ = ln2.Close() }()
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := fi.Mode().Perm(); perm != 0o600 {
+		t.Errorf("socket mode = %v, want 0600", perm)
+	}
+
+	// A socket another server answers on is left alone.
+	go func() {
+		if c, err := ln2.Accept(); err == nil {
+			_ = c.Close()
+		}
+	}()
+	if _, err := Listen(ctx, path); err == nil {
+		t.Fatal("Listen took over a socket in use")
+	}
+}
+
+func TestListenRefusesNonSocket(t *testing.T) {
+	path := socketPath(t)
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Listen(testContext(t), path); err == nil {
+		t.Fatal("Listen replaced a regular file")
+	}
+}

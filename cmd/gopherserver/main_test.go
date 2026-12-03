@@ -32,7 +32,7 @@ func TestLoadConfig(t *testing.T) {
 	if cfg.postgresURL != "postgres://pg" || cfg.redisURL != "redis://rd" {
 		t.Fatalf("loadConfig returned %+v", cfg)
 	}
-	if cfg.tcpAddr != defaultTCPAddr || cfg.wsAddr != defaultWSAddr {
+	if cfg.tcpAddr != defaultTCPAddr || cfg.wsAddr != defaultWSAddr || cfg.storeSocket != "" {
 		t.Fatalf("default listen addresses: %+v", cfg)
 	}
 }

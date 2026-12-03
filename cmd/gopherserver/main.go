@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -13,6 +14,7 @@ import (
 	"github.com/goforgames/gopherserver/internal/bus"
 	"github.com/goforgames/gopherserver/internal/gateway"
 	"github.com/goforgames/gopherserver/internal/store"
+	"github.com/goforgames/gopherserver/internal/storeapi"
 )
 
 func main() {
@@ -30,8 +32,9 @@ func runUntilSignal(logger *slog.Logger) error {
 	return run(ctx, os.Getenv, logger)
 }
 
-// run connects to the stores and serves clients until ctx is done, then
-// shuts the gateway down gracefully. A clean stop returns nil.
+// run connects to the stores, brings the Postgres schema up to date, and
+// serves clients, and games when a store socket is set, until ctx is done.
+// It then shuts both down gracefully. A clean stop returns nil.
 func run(ctx context.Context, getenv func(string) string, logger *slog.Logger) error {
 	cfg, err := loadConfig(getenv)
 	if err != nil {
@@ -43,6 +46,9 @@ func run(ctx context.Context, getenv func(string) string, logger *slog.Logger) e
 		return err
 	}
 	defer pg.Close()
+	if err := store.Migrate(ctx, pg); err != nil {
+		return err
+	}
 
 	rdb, err := store.OpenRedis(ctx, cfg.redisURL)
 	if err != nil {
@@ -74,8 +80,37 @@ func run(ctx context.Context, getenv func(string) string, logger *slog.Logger) e
 		return fmt.Errorf("websocket listener: %w", err)
 	}
 
-	logger.Info("gopherserver started", "tcp", tcp.Addr().String(), "websocket", ws.Addr().String())
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	storeDone := make(chan error, 1)
+	storeSocket := ""
+	if cfg.storeSocket != "" {
+		ln, err := storeapi.Listen(ctx, cfg.storeSocket)
+		if err != nil {
+			_ = tcp.Close()
+			_ = ws.Close()
+			return err
+		}
+		storeSocket = ln.Addr().String()
+		srv := storeapi.NewServer(store.New(pg), logger)
+		go func() {
+			err := srv.Serve(ctx, ln)
+			if err != nil {
+				cancel() // stop the gateway too
+			}
+			storeDone <- err
+		}()
+	} else {
+		storeDone <- nil
+	}
+
+	logger.Info("gopherserver started", "tcp", tcp.Addr().String(), "websocket", ws.Addr().String(),
+		"store_socket", storeSocket)
 	err = gw.Serve(ctx, tcp, ws)
+	cancel()
+	if serr := <-storeDone; serr != nil {
+		err = errors.Join(err, fmt.Errorf("store api: %w", serr))
+	}
 	logger.Info("gopherserver stopped")
 	return err
 }

@@ -13,6 +13,7 @@ const (
 	envTCPAddr     = "GOPHERSERVER_TCP_ADDR"
 	envWSAddr      = "GOPHERSERVER_WS_ADDR"
 	envWSOrigins   = "GOPHERSERVER_WS_ORIGINS"
+	envStoreSocket = "GOPHERSERVER_STORE_SOCKET"
 )
 
 // Default listen addresses for client connections.
@@ -29,6 +30,9 @@ type config struct {
 	// wsOrigins lists the host patterns of the browser origins allowed to
 	// open WebSocket connections besides the server's own host.
 	wsOrigins []string
+	// storeSocket is the path of the Unix socket that serves the store API
+	// to games; empty means the store API is not served.
+	storeSocket string
 }
 
 // loadConfig reads the server configuration through getenv and reports every
@@ -39,6 +43,7 @@ func loadConfig(getenv func(string) string) (config, error) {
 		redisURL:    getenv(envRedisURL),
 		tcpAddr:     getenv(envTCPAddr),
 		wsAddr:      getenv(envWSAddr),
+		storeSocket: getenv(envStoreSocket),
 	}
 	if cfg.tcpAddr == "" {
 		cfg.tcpAddr = defaultTCPAddr

@@ -1,3 +1,5 @@
+//go:build !wasip1
+
 package sdk
 
 import (
@@ -75,7 +77,7 @@ func TestStore(t *testing.T) {
 		}
 	}()
 
-	s := newStore(game, sock)
+	s := newSocketStore(game, sock)
 	defer s.close()
 	if _, err := s.Get(ctx, "score"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("Get of a missing key: %v, want ErrNotFound", err)
@@ -101,7 +103,7 @@ func TestStore(t *testing.T) {
 		t.Fatal("Put accepted an empty key")
 	}
 
-	if _, err := newStore(game, "").Get(ctx, "x"); !errors.Is(err, ErrNoStore) {
+	if _, err := newSocketStore(game, "").Get(ctx, "x"); !errors.Is(err, ErrNoStore) {
 		t.Fatalf("Get without a store socket: %v, want ErrNoStore", err)
 	}
 
@@ -123,7 +125,8 @@ func TestStore(t *testing.T) {
 	if _, err := tx.Exec(ctx, "SELECT 1 FROM game_values WHERE game = $1 AND key = 'held' FOR UPDATE", game); err != nil {
 		t.Fatal(err)
 	}
-	conn := s.conn
+	ss := s.caller.(*socketStore)
+	conn := ss.conn
 	short, cancelShort := context.WithTimeout(ctx, 300*time.Millisecond)
 	defer cancelShort()
 	putDone := make(chan error, 1)
@@ -150,7 +153,7 @@ func TestStore(t *testing.T) {
 	if got, err := s.Get(ctx, "held"); err != nil || got != uint64(3) {
 		t.Fatalf("the timed-out write: Get = %v, %v; want 3", got, err)
 	}
-	if s.conn != conn {
+	if ss.conn != conn {
 		t.Fatal("a timed-out call replaced the store connection")
 	}
 	conn.pmu.Lock()

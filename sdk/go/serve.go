@@ -1,3 +1,5 @@
+//go:build !wasip1
+
 package sdk
 
 import (
@@ -54,7 +56,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	store := newStore(s.Game.Info().Name, s.StoreSocket)
+	store := newSocketStore(s.Game.Info().Name, s.StoreSocket)
 	defer store.close()
 	stop := context.AfterFunc(ctx, func() { _ = ln.Close() })
 	defer stop()
@@ -105,11 +107,7 @@ func (s *session) serve() error {
 
 func (s *session) dispatch(m protocol.Message) {
 	if m.Name == contract.Describe && m.Kind == protocol.KindRequest {
-		info := s.game.Info()
-		s.reply(m, map[string]any{
-			"version": contract.Version, "name": info.Name, "game_version": info.Version,
-			"state_version": info.StateVersion, "tick_ms": uint64(max(info.Tick, 0).Milliseconds()),
-		}, nil)
+		s.reply(m, describe(s.game), nil)
 		return
 	}
 	if m.Target.Type != protocol.TargetRoom {
@@ -137,23 +135,12 @@ func (s *session) reply(m protocol.Message, body any, err error) {
 		}
 		return
 	}
-	out := protocol.Message{Kind: protocol.KindReply, ReplyTo: m.ID, Target: m.Target, Body: body}
-	if err != nil {
-		var e *Error
-		if !errors.As(err, &e) {
-			s.logger.Error("event failed", "event", m.Name, "room", m.Target.ID, "err", err)
-			e = &Error{Code: CodeInternal, Message: "the game failed"}
-		}
-		out = protocol.Message{Kind: protocol.KindError, ReplyTo: m.ID, Target: m.Target,
-			Body: protocol.ErrorBody{Code: protocol.Code(e.Code), Text: e.Message}.Body()}
-	}
+	out := answerMessage(m, body, err, s.logger)
 	_, _, err = s.conn.send(out)
 	if errors.Is(err, ErrUnsendable) && out.Kind == protocol.KindReply {
 		// The core is still waiting for an answer, so it gets an error.
 		s.logger.Error("answer not sent", "event", m.Name, "room", m.Target.ID, "err", err)
-		out = protocol.Message{Kind: protocol.KindError, ReplyTo: m.ID, Target: m.Target,
-			Body: protocol.ErrorBody{Code: protocol.CodeInternal, Text: "the game's answer is too large"}.Body()}
-		_, _, err = s.conn.send(out)
+		_, _, err = s.conn.send(tooLargeAnswer(m))
 	}
 	if err != nil {
 		s.logger.Debug("answer not sent", "event", m.Name, "err", err)

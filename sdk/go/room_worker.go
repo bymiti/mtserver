@@ -1,10 +1,11 @@
+//go:build !wasip1
+
 package sdk
 
 import (
 	"context"
 	"sync"
 
-	"github.com/goforgames/gopherserver/internal/contract"
 	"github.com/goforgames/gopherserver/internal/protocol"
 )
 
@@ -55,22 +56,25 @@ func (q *jobQueue) close() []any {
 	return items
 }
 
-// roomWorker runs one room's handler, one event at a time.
+// roomWorker runs one room's handler on its own goroutine, one event at a
+// time.
 type roomWorker struct {
-	s       *session
-	room    *Room
-	cancel  context.CancelFunc
-	jobs    *jobQueue
-	handler RoomHandler
+	s      *session
+	room   *Room
+	cancel context.CancelFunc
+	jobs   *jobQueue
+	ev     roomEvents
 }
 
 func (s *session) newWorker(id uint64) *roomWorker {
 	ctx, cancel := context.WithCancel(context.Background())
+	room := &Room{id: id, host: s, store: s.store, ctx: ctx}
 	w := &roomWorker{
 		s:      s,
-		room:   &Room{id: id, host: s, store: s.store, ctx: ctx},
+		room:   room,
 		cancel: cancel,
 		jobs:   &jobQueue{signal: make(chan struct{}, 1)},
+		ev:     roomEvents{game: s.game, room: room, reply: s.reply},
 	}
 	s.wg.Go(w.run)
 	return w
@@ -102,86 +106,8 @@ func (w *roomWorker) finish() {
 func (w *roomWorker) handle(job any) bool {
 	m, ok := job.(protocol.Message)
 	if !ok { // lostJob
-		if w.handler != nil {
-			w.handler.Closing(contract.ReasonGameLost)
-		}
+		w.ev.lost()
 		return true
 	}
-	a := contract.ReadArgs(m.Body)
-	if m.Name == contract.RoomCreated {
-		if w.handler != nil {
-			w.s.reply(m, nil, &Error{Code: CodeBadRequest, Message: "the room exists"})
-			return false
-		}
-		h, err := w.s.game.NewRoom(w.room, a.Any("options"))
-		if err == nil && h == nil {
-			err = &Error{Code: CodeInternal, Message: "no room handler"}
-		}
-		w.s.reply(m, nil, err)
-		w.handler = h
-		return err != nil
-	}
-	if w.handler == nil {
-		w.s.reply(m, nil, &Error{Code: CodeNotFound, Message: "no such room"})
-		return false
-	}
-	switch m.Name {
-	case contract.PlayerJoined:
-		player := a.Str("player")
-		if a.Err != nil {
-			w.s.reply(m, nil, &Error{Code: CodeBadRequest, Message: a.Err.Error()})
-			return false
-		}
-		body, err := w.handler.Join(player)
-		w.s.reply(m, body, err)
-	case contract.PlayerLeft:
-		if player := a.Str("player"); a.Err == nil {
-			w.handler.Leave(player)
-		}
-	case contract.PlayerMessage:
-		player, name, body := a.Str("player"), a.Str("name"), a.Any("body")
-		if a.Err != nil {
-			w.s.reply(m, nil, &Error{Code: CodeBadRequest, Message: a.Err.Error()})
-			return false
-		}
-		out, err := w.handler.Message(player, name, body)
-		w.s.reply(m, out, err)
-	case contract.Tick:
-		if th, ok := w.handler.(TickHandler); ok {
-			n := a.Uint("tick")
-			msgs := tickMessages(a.Any("messages"))
-			if a.Err == nil {
-				th.Tick(n, msgs)
-			}
-		}
-	case contract.Timer:
-		if th, ok := w.handler.(TimerHandler); ok {
-			id, name := a.Uint("timer"), a.Str("name")
-			if a.Err == nil {
-				th.Timer(id, name)
-			}
-		}
-	case contract.RoomClosing:
-		reason, _ := a.OptStr("reason")
-		w.handler.Closing(reason)
-		w.s.reply(m, nil, nil)
-		return true
-	default:
-		w.s.reply(m, nil, &Error{Code: CodeNotFound, Message: "unknown event " + m.Name})
-	}
-	return false
-}
-
-// tickMessages reads the batched player messages of a tick.
-func tickMessages(v any) []PlayerMessage {
-	arr, _ := v.([]any)
-	out := make([]PlayerMessage, 0, len(arr))
-	for _, x := range arr {
-		a := contract.ReadArgs(x)
-		pm := PlayerMessage{Player: a.Str("player"), Name: a.Str("name"), Body: a.Any("body")}
-		if a.Err == nil {
-			out = append(out, pm)
-		}
-	}
-	return out
+	return w.ev.handle(m)
 }

@@ -1,9 +1,10 @@
+//go:build !wasip1
+
 package sdk
 
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net"
 	"sync"
 	"time"
@@ -17,11 +18,6 @@ const writeTimeout = 10 * time.Second
 
 // errClosed reports a call whose connection closed before the answer.
 var errClosed = errors.New("sdk: connection closed")
-
-// ErrUnsendable reports a message that cannot be sent: it does not encode,
-// or its encoding is larger than the connection's frame limit. Nothing was
-// sent, and the connection stays up.
-var ErrUnsendable = errors.New("sdk: message cannot be sent")
 
 // msgConn sends and receives protocol messages over a Unix socket
 // connection, numbering what it sends from 1. One goroutine reads; any
@@ -55,16 +51,12 @@ func newMsgConn(c net.Conn) *msgConn {
 func (mc *msgConn) send(m protocol.Message) (uint64, <-chan protocol.Message, error) {
 	mc.wmu.Lock()
 	defer mc.wmu.Unlock()
-	m.ID = mc.lastID + 1
-	payload, err := m.Marshal()
+	payload, err := encodeForServer(m, mc.lastID+1)
 	if err != nil {
-		return 0, nil, fmt.Errorf("%w: %w", ErrUnsendable, err)
+		return 0, nil, err
 	}
-	if len(payload) > wire.DefaultMaxFrame {
-		return 0, nil, fmt.Errorf("%w: %d bytes, over the %d the connection carries",
-			ErrUnsendable, len(payload), wire.DefaultMaxFrame)
-	}
-	mc.lastID = m.ID
+	mc.lastID++
+	m.ID = mc.lastID
 	var ch chan protocol.Message
 	if m.Kind == protocol.KindRequest {
 		ch = make(chan protocol.Message, 1)
@@ -106,14 +98,7 @@ func (mc *msgConn) call(ctx context.Context, target protocol.Target, name string
 	if !ok {
 		return nil, errClosed
 	}
-	if m.Kind == protocol.KindError {
-		eb, err := protocol.ParseError(m)
-		if err != nil {
-			return nil, err
-		}
-		return nil, &Error{Code: string(eb.Code), Message: eb.Text}
-	}
-	return m.Body, nil
+	return resultOf(m)
 }
 
 // read returns the next request or message, handing answers to the calls

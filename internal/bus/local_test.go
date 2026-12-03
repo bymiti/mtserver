@@ -1,0 +1,121 @@
+package bus
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"go.uber.org/goleak"
+
+	"github.com/goforgames/gopherserver/internal/protocol"
+)
+
+func TestMain(m *testing.M) {
+	goleak.VerifyTestMain(m)
+}
+
+func TestAddresses(t *testing.T) {
+	if got := Room(42); got != "room/42" {
+		t.Errorf("Room(42) = %q", got)
+	}
+	if id, ok := Room(42).RoomID(); !ok || id != 42 {
+		t.Errorf("RoomID = %d, %v", id, ok)
+	}
+	if id, ok := Game(7).GameID(); !ok || id != 7 {
+		t.Errorf("GameID = %d, %v", id, ok)
+	}
+	if id, ok := Session("abc").SessionID(); !ok || id != "abc" {
+		t.Errorf("SessionID = %q, %v", id, ok)
+	}
+	for _, a := range []Address{"room/0", "room/x", "game/", "session/", "player/1"} {
+		if _, ok := a.RoomID(); ok {
+			t.Errorf("%q parsed as a room", a)
+		}
+		if _, ok := a.GameID(); ok {
+			t.Errorf("%q parsed as a game", a)
+		}
+		if _, ok := a.SessionID(); ok {
+			t.Errorf("%q parsed as a session", a)
+		}
+	}
+}
+
+func TestPublishDeliversInOrder(t *testing.T) {
+	b := NewLocal()
+	sub, err := b.Subscribe(Room(1), 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+
+	for i := range 3 {
+		e := Envelope{From: Session("s"), To: Room(1), Message: protocol.Message{Kind: protocol.KindMessage, Name: "m", Body: uint64(i)}}
+		if err := b.Publish(t.Context(), e); err != nil {
+			t.Fatalf("publish %d: %v", i, err)
+		}
+	}
+	for i := range 3 {
+		e := <-sub.C()
+		if e.Message.Body != uint64(i) || e.From != Session("s") {
+			t.Fatalf("envelope %d: %+v", i, e)
+		}
+	}
+}
+
+func TestPublishWithoutSubscriber(t *testing.T) {
+	err := NewLocal().Publish(t.Context(), Envelope{To: Room(9)})
+	if !errors.Is(err, ErrNoRoute) {
+		t.Fatalf("Publish = %v, want ErrNoRoute", err)
+	}
+}
+
+func TestSubscribeTwice(t *testing.T) {
+	b := NewLocal()
+	sub, err := b.Subscribe(Room(1), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Subscribe(Room(1), 0); !errors.Is(err, ErrAddressInUse) {
+		t.Fatalf("second Subscribe = %v, want ErrAddressInUse", err)
+	}
+	sub.Close()
+	sub.Close() // a second close is harmless
+	again, err := b.Subscribe(Room(1), 0)
+	if err != nil {
+		t.Fatalf("Subscribe after Close: %v", err)
+	}
+	again.Close()
+	if _, open := <-sub.C(); open {
+		t.Fatal("channel still open after Close")
+	}
+}
+
+func TestCloseReleasesBlockedPublisher(t *testing.T) {
+	b := NewLocal()
+	sub, err := b.Subscribe(Room(1), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- b.Publish(context.Background(), Envelope{To: Room(1)}) }()
+	time.Sleep(20 * time.Millisecond) // let the publisher block on the full buffer
+	sub.Close()
+	if err := <-done; !errors.Is(err, ErrClosed) {
+		t.Fatalf("blocked Publish = %v, want ErrClosed", err)
+	}
+}
+
+func TestPublishHonoursContext(t *testing.T) {
+	b := NewLocal()
+	sub, err := b.Subscribe(Room(1), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+	defer cancel()
+	if err := b.Publish(ctx, Envelope{To: Room(1)}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Publish = %v, want deadline exceeded", err)
+	}
+}

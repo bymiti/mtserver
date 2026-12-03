@@ -42,6 +42,11 @@ func (e ErrorBody) Error() string {
 // answers a request always has an ID. It fails when the code is empty or the
 // code or text is too long.
 func NewError(id, replyTo uint64, e ErrorBody) (Message, error) {
+	return checked(Message{Kind: KindError, ID: id, ReplyTo: replyTo, Body: e.Body()}, ParseError)
+}
+
+// Body returns e as an error message body, leaving out empty optional keys.
+func (e ErrorBody) Body() map[string]any {
 	body := map[string]any{"code": string(e.Code)}
 	if e.Text != "" {
 		body["message"] = e.Text
@@ -49,7 +54,7 @@ func NewError(id, replyTo uint64, e ErrorBody) (Message, error) {
 	if e.Details != nil {
 		body["details"] = e.Details
 	}
-	return checked(Message{Kind: KindError, ID: id, ReplyTo: replyTo, Body: body}, ParseError)
+	return body
 }
 
 // ParseError reads an error message. Codes not listed here are accepted, so

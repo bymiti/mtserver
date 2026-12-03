@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -29,7 +30,11 @@ import (
 const (
 	spawnedGame  = 1 // tic-tac-toe as a process the server starts
 	attachedGame = 2 // tic-tac-toe served by the test, which the server attaches to
+	secondGame   = 3 // tic-tac-toe under another name, as a second process the server starts
 )
+
+// secondName is the name of the second started game.
+const secondName = "tictactoe-two"
 
 // buildTicTacToe builds the tic-tac-toe game process into dir.
 func buildTicTacToe(t *testing.T, dir string) string {
@@ -48,8 +53,9 @@ func buildTicTacToe(t *testing.T, dir string) string {
 	return bin
 }
 
-// processesOf returns the IDs of the running processes started from bin.
-func processesOf(t *testing.T, bin string) []int {
+// processesOf returns the IDs of the running processes whose command line
+// is exactly args.
+func processesOf(t *testing.T, args ...string) []int {
 	t.Helper()
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
@@ -65,8 +71,7 @@ func processesOf(t *testing.T, bin string) []int {
 		if err != nil {
 			continue
 		}
-		arg0, _, _ := bytes.Cut(cmdline, []byte{0})
-		if string(arg0) != bin {
+		if string(bytes.TrimSuffix(cmdline, []byte{0})) != strings.Join(args, "\x00") {
 			continue
 		}
 		// A killed child stays a zombie until the server reaps it.
@@ -215,12 +220,14 @@ func expectOver(t *testing.T, room protocol.Target, winner, how string, players 
 	return id
 }
 
-// TestTicTacToeEndToEnd runs the server with two tic-tac-toe games, one
-// started by the server and one the test serves itself. Two clients play a
-// full match through the gateway, and the result is stored. Then, with a
-// match under way on each game, the started game's process is killed: only
-// its room closes, the other match plays to the end on the same server and
-// connections, and the killed game comes back for new rooms.
+// TestTicTacToeEndToEnd runs the server with three tic-tac-toe games: two
+// started by the server as separate processes under different names, and
+// one the test serves itself. Two clients play a full match through the
+// gateway, and the result is stored. Then, with a match under way on each
+// game, the first started game's process is killed: only its room closes,
+// the other matches, one in the second started process, play to the end
+// on the same server and connections, and the killed game comes back for
+// new rooms while the second process runs on untouched.
 func TestTicTacToeEndToEnd(t *testing.T) {
 	pgURL := os.Getenv("GOPHERSERVER_TEST_POSTGRES_URL")
 	redisURL := os.Getenv("GOPHERSERVER_TEST_REDIS_URL")
@@ -235,6 +242,14 @@ func TestTicTacToeEndToEnd(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	bin := buildTicTacToe(t, dir)
+	// The server starts a command without arguments, so the second game
+	// runs through a script that names it.
+	secondCmd := filepath.Join(dir, "second.sh")
+	script := "#!/bin/sh\nexec " + strconv.Quote(bin) + " -name " + secondName + "\n"
+	if err := os.WriteFile(secondCmd, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	secondArgs := []string{bin, "-name", secondName}
 	storeSock := filepath.Join(dir, "store.sock")
 	sideSock := filepath.Join(dir, "side.sock")
 
@@ -283,7 +298,8 @@ func TestTicTacToeEndToEnd(t *testing.T) {
 			envWSAddr:      "127.0.0.1:0",
 			envStoreSocket: storeSock,
 			envGames: "1:tictactoe:spawn:" + bin + "," +
-				"2:tictactoe-side:attach:" + sideSock,
+				"2:tictactoe-side:attach:" + sideSock + "," +
+				"3:" + secondName + ":spawn:" + secondCmd,
 		}), slog.New(slog.NewTextHandler(io.Discard, nil)), func(l listening) { ready <- l })
 	}()
 	var addrs listening
@@ -361,14 +377,21 @@ func TestTicTacToeEndToEnd(t *testing.T) {
 
 	// One match under way on each game.
 	cy, dan := connectPlayer(t, tcp), connectPlayer(t, ws)
+	eve, fay := connectPlayer(t, ws), connectPlayer(t, tcp)
 	sideRoom := startMatch(t, attachedGame, ada, bob)
 	play(t, sideRoom, ada, bob, 0, 3)
 	doomedRoom := startMatch(t, spawnedGame, cy, dan)
 	play(t, doomedRoom, cy, dan, 4)
+	secondRoom := startMatch(t, secondGame, eve, fay)
+	play(t, secondRoom, eve, fay, 0, 3)
 
 	pids := processesOf(t, bin)
 	if len(pids) != 1 {
 		t.Fatalf("found game processes %v, want one", pids)
+	}
+	secondPIDs := processesOf(t, secondArgs...)
+	if len(secondPIDs) != 1 || secondPIDs[0] == pids[0] {
+		t.Fatalf("found second game processes %v beside %v, want one other", secondPIDs, pids)
 	}
 	if err := syscall.Kill(pids[0], syscall.SIGKILL); err != nil {
 		t.Fatal(err)
@@ -383,22 +406,33 @@ func TestTicTacToeEndToEnd(t *testing.T) {
 		t.Fatalf("a move in the lost room got %s %v", gone.Kind, gone.Body)
 	}
 
-	// The other game's match plays on to the end.
-	play(t, sideRoom, ada, bob, 1, 4)
-	if m := ada.move(sideRoom, 2); m.Kind != protocol.KindReply {
-		t.Fatalf("move: %v", m.Body)
+	// The other games' matches play on to the end, the second one in its
+	// own process, which the kill left alone.
+	for _, m := range []struct {
+		room protocol.Target
+		x, o *ticTacToePlayer
+	}{{sideRoom, ada, bob}, {secondRoom, eve, fay}} {
+		play(t, m.room, m.x, m.o, 1, 4)
+		if mv := m.x.move(m.room, 2); mv.Kind != protocol.KindReply {
+			t.Fatalf("move: %v", mv.Body)
+		}
+		for _, p := range []*ticTacToePlayer{m.x, m.o} {
+			p.expect(m.room, "moved")
+		}
+		matches = append(matches, expectOver(t, m.room, m.x.id(), "line", m.x, m.o))
 	}
-	for _, p := range []*ticTacToePlayer{ada, bob} {
-		p.expect(sideRoom, "moved")
+	if got := processesOf(t, secondArgs...); !reflect.DeepEqual(got, secondPIDs) {
+		t.Fatalf("second game processes %v after the kill, want %v", got, secondPIDs)
 	}
-	sideMatch := expectOver(t, sideRoom, ada.id(), "line", ada, bob)
-	matches = append(matches, sideMatch)
 
 	// The killed game is started again and takes new rooms; a player whose
 	// session ends forfeits.
 	again := startMatch(t, spawnedGame, cy, dan)
-	if pids := processesOf(t, bin); len(pids) != 1 {
-		t.Fatalf("found game processes %v after the restart, want one", pids)
+	if got := processesOf(t, bin); len(got) != 1 || got[0] == pids[0] {
+		t.Fatalf("found game processes %v after the restart, want one new one", got)
+	}
+	if got := processesOf(t, secondArgs...); !reflect.DeepEqual(got, secondPIDs) {
+		t.Fatalf("second game processes %v after the restart, want %v", got, secondPIDs)
 	}
 	if err := dan.c.Bye(testContext(t)); err != nil {
 		t.Fatalf("bye: %v", err)
@@ -415,7 +449,7 @@ func TestTicTacToeEndToEnd(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("the server did not stop")
 	}
-	if pids := processesOf(t, bin); len(pids) != 0 {
+	if pids := append(processesOf(t, bin), processesOf(t, secondArgs...)...); len(pids) != 0 {
 		t.Fatalf("game processes %v still run after the server stopped", pids)
 	}
 	var d net.Dialer

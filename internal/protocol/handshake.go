@@ -61,6 +61,15 @@ func control(k Kind, body map[string]any) Message {
 	return Message{Kind: k, Body: body}
 }
 
+// checked returns m if parse accepts it, so building a message applies the
+// same body rules as receiving one.
+func checked[T any](m Message, parse func(Message) (T, error)) (Message, error) {
+	if _, err := parse(m); err != nil {
+		return Message{}, err
+	}
+	return m, nil
+}
+
 // Hello opens a new session. It is the first message a client sends.
 type Hello struct {
 	Versions []uint64 // protocol versions the client speaks
@@ -68,13 +77,14 @@ type Hello struct {
 	Client   string   // optional free-form client name and version
 }
 
-// Message returns h as a hello message.
-func (h Hello) Message() Message {
+// Message returns h as a hello message. It fails when h breaks the body
+// rules a receiver checks, so a sender never builds a hello its peer rejects.
+func (h Hello) Message() (Message, error) {
 	body := map[string]any{"versions": versionsValue(h.Versions), "max_frame": h.MaxFrame}
 	if h.Client != "" {
 		body["client"] = h.Client
 	}
-	return control(KindHello, body)
+	return checked(control(KindHello, body), ParseHello)
 }
 
 // ParseHello reads a hello message.
@@ -109,8 +119,11 @@ func (w Welcome) body() map[string]any {
 	}
 }
 
-// Message returns w as a welcome message.
-func (w Welcome) Message() Message { return control(KindWelcome, w.body()) }
+// Message returns w as a welcome message. It fails when w breaks the body
+// rules, as Hello.Message does.
+func (w Welcome) Message() (Message, error) {
+	return checked(control(KindWelcome, w.body()), ParseWelcome)
+}
 
 func parseWelcome(f *fields) Welcome {
 	w := Welcome{
@@ -141,15 +154,16 @@ type Resume struct {
 	LastReceived uint64   // ID of the last session message the client received
 }
 
-// Message returns r as a resume message.
-func (r Resume) Message() Message {
-	return control(KindResume, map[string]any{
+// Message returns r as a resume message. It fails when r breaks the body
+// rules, as Hello.Message does.
+func (r Resume) Message() (Message, error) {
+	return checked(control(KindResume, map[string]any{
 		"versions":      versionsValue(r.Versions),
 		"max_frame":     r.MaxFrame,
 		"session":       r.Session,
 		"token":         r.Token,
 		"last_received": r.LastReceived,
-	})
+	}), ParseResume)
 }
 
 // ParseResume reads a resume message.
@@ -172,11 +186,12 @@ type Resumed struct {
 	LastReceived uint64 // ID of the last session message the server received
 }
 
-// Message returns r as a resumed message.
-func (r Resumed) Message() Message {
+// Message returns r as a resumed message. It fails when r breaks the body
+// rules, as Hello.Message does.
+func (r Resumed) Message() (Message, error) {
 	body := r.body()
 	body["last_received"] = r.LastReceived
-	return control(KindResumed, body)
+	return checked(control(KindResumed, body), ParseResumed)
 }
 
 // ParseResumed reads a resumed message.
@@ -217,9 +232,14 @@ type Bye struct {
 	Resume bool
 }
 
-// Message returns b as a bye message.
-func (b Bye) Message() Message {
-	return control(KindBye, map[string]any{"reason": b.Reason, "resume": b.Resume})
+// Message returns b as a bye message. It leaves out an empty reason and
+// fails when the reason is too long.
+func (b Bye) Message() (Message, error) {
+	body := map[string]any{"resume": b.Resume}
+	if b.Reason != "" {
+		body["reason"] = b.Reason
+	}
+	return checked(control(KindBye, body), ParseBye)
 }
 
 // ParseBye reads a bye message.

@@ -3,6 +3,7 @@ package wire
 import (
 	"bytes"
 	"compress/flate"
+	"encoding/binary"
 	"errors"
 	"io"
 	"testing"
@@ -164,5 +165,66 @@ func TestFrameRejectsMalformed(t *testing.T) {
 				t.Fatalf("err = %v, want ErrMalformed", err)
 			}
 		})
+	}
+}
+
+// A tiny compressed frame may expand to the whole frame limit of dense
+// values; decoding them still stays within the fixed value budget.
+func TestCompressedDenseFrameAllocationIsBounded(t *testing.T) {
+	payload := container(TagArray, (MaxFrameLimit-8)/2, []byte{TagMap, 0})
+	frame := AppendFrame(nil, deflateRaw(t, payload), FlagDeflate)
+	p, err := ParseFrame(frame, MaxFrameLimit)
+	if err != nil {
+		t.Fatalf("ParseFrame: %v", err)
+	}
+	got := allocated(func() {
+		if _, err := Unmarshal(p); !errors.Is(err, ErrTooManyValues) {
+			t.Errorf("Unmarshal: err = %v, want ErrTooManyValues", err)
+		}
+	})
+	t.Logf("%d-byte frame inflated to %d bytes; decoding allocated %d", len(frame), len(p), got)
+	if got > maxDecodeAlloc {
+		t.Fatalf("decoding allocated %d bytes, limit %d", got, maxDecodeAlloc)
+	}
+}
+
+func TestReaderGrowsWithReceivedBytes(t *testing.T) {
+	// A peer sends the header of a maximum-size frame and only 100 bytes of
+	// its payload.
+	hdr := binary.BigEndian.AppendUint32(nil, MaxFrameLimit)
+	hdr = append(hdr, 0)
+	got := allocated(func() {
+		fr := NewFrameReader(io.MultiReader(bytes.NewReader(hdr), bytes.NewReader(make([]byte, 100))), MaxFrameLimit)
+		if _, err := fr.ReadFrame(); !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Errorf("err = %v, want io.ErrUnexpectedEOF", err)
+		}
+	})
+	if got > 2*readChunk {
+		t.Fatalf("a header and 100 bytes of a %d-byte frame allocated %d bytes", MaxFrameLimit, got)
+	}
+
+	// A large frame that does arrive is read whole.
+	payload := bytes.Repeat([]byte{7}, 3*readChunk+5)
+	fr := NewFrameReader(bytes.NewReader(AppendFrame(nil, payload, 0)), MaxFrameLimit)
+	p, err := fr.ReadFrame()
+	if err != nil || !bytes.Equal(p, payload) {
+		t.Fatalf("large frame: %d bytes, err %v", len(p), err)
+	}
+}
+
+func TestWriterReleasesLargeBuffers(t *testing.T) {
+	fw := NewFrameWriter(io.Discard, MaxFrameLimit)
+	fw.SetCompressThreshold(1)
+	if err := fw.WriteFrame(bytes.Repeat([]byte("ab"), 4*keepBuffer)); err != nil {
+		t.Fatal(err)
+	}
+	if cap(fw.buf) > keepBuffer || fw.zbuf.Cap() > keepBuffer {
+		t.Fatalf("writer kept %d and %d buffer bytes after a large frame", cap(fw.buf), fw.zbuf.Cap())
+	}
+	if err := fw.WriteFrame([]byte("small")); err != nil {
+		t.Fatal(err)
+	}
+	if fw.buf == nil {
+		t.Fatalf("writer dropped a small buffer it should reuse")
 	}
 }

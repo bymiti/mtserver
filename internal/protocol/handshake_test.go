@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/goforgames/gopherserver/pkg/wire"
@@ -21,6 +22,14 @@ func wireTrip(t *testing.T, m Message) Message {
 		t.Fatalf("Unmarshal(%v): %v", m.Kind, err)
 	}
 	return got
+}
+
+// must unwraps a message built from known-good fields.
+func must(m Message, err error) Message {
+	if err != nil {
+		panic(err)
+	}
+	return m
 }
 
 func checkTrip[T any](t *testing.T, want T, m Message, parse func(Message) (T, error)) {
@@ -41,19 +50,19 @@ func TestHandshakeRoundTrip(t *testing.T) {
 		HeartbeatMS: 15000, ResumeWindowMS: 60000,
 	}
 	hello := Hello{Versions: []uint64{1, 2}, MaxFrame: 65536, Client: "test-client/1.0"}
-	checkTrip(t, hello, hello.Message(), ParseHello)
+	checkTrip(t, hello, must(hello.Message()), ParseHello)
 	bare := Hello{Versions: []uint64{1}, MaxFrame: wire.MinFrameLimit}
-	checkTrip(t, bare, bare.Message(), ParseHello)
-	checkTrip(t, welcome, welcome.Message(), ParseWelcome)
+	checkTrip(t, bare, must(bare.Message()), ParseHello)
+	checkTrip(t, welcome, must(welcome.Message()), ParseWelcome)
 	resume := Resume{Versions: []uint64{1}, MaxFrame: 65536, Session: "s-123", Token: token, LastReceived: 41}
-	checkTrip(t, resume, resume.Message(), ParseResume)
+	checkTrip(t, resume, must(resume.Message()), ParseResume)
 	resumed := Resumed{Welcome: welcome, LastReceived: 17}
-	checkTrip(t, resumed, resumed.Message(), ParseResumed)
+	checkTrip(t, resumed, must(resumed.Message()), ParseResumed)
 	hb := Heartbeat{LastReceived: 99}
 	checkTrip(t, hb, hb.Ping(), ParseHeartbeat)
 	checkTrip(t, hb, hb.Pong(), ParseHeartbeat)
 	bye := Bye{Reason: "shutdown", Resume: true}
-	checkTrip(t, bye, bye.Message(), ParseBye)
+	checkTrip(t, bye, must(bye.Message()), ParseBye)
 	checkTrip(t, Bye{}, Message{Kind: KindBye, Body: map[string]any{}}, ParseBye)
 }
 
@@ -62,7 +71,7 @@ func TestErrorRoundTrip(t *testing.T) {
 		Code: CodeUnsupportedVersion, Text: "no common version",
 		Details: map[string]any{"versions": []any{uint64(1)}},
 	}
-	m := wireTrip(t, NewError(0, 0, e))
+	m := wireTrip(t, must(NewError(0, 0, e)))
 	got, err := ParseError(m)
 	if err != nil {
 		t.Fatalf("ParseError: %v", err)
@@ -73,7 +82,7 @@ func TestErrorRoundTrip(t *testing.T) {
 	if got.Error() != "unsupported_version: no common version" {
 		t.Fatalf("Error() = %q", got.Error())
 	}
-	m = wireTrip(t, NewError(3, 2, ErrorBody{Code: "future_code"}))
+	m = wireTrip(t, must(NewError(3, 2, ErrorBody{Code: "future_code"})))
 	if m.ID != 3 || m.ReplyTo != 2 {
 		t.Fatalf("IDs lost: %+v", m)
 	}
@@ -83,7 +92,7 @@ func TestErrorRoundTrip(t *testing.T) {
 }
 
 func TestParseIgnoresUnknownKeys(t *testing.T) {
-	m := Hello{Versions: []uint64{1}, MaxFrame: 65536}.Message()
+	m := must(Hello{Versions: []uint64{1}, MaxFrame: 65536}.Message())
 	m.Body.(map[string]any)["added_later"] = []any{"anything"}
 	if _, err := ParseHello(wireTrip(t, m)); err != nil {
 		t.Fatalf("unknown key should be ignored: %v", err)
@@ -92,12 +101,12 @@ func TestParseIgnoresUnknownKeys(t *testing.T) {
 
 func TestParseRejects(t *testing.T) {
 	hello := func(edit func(map[string]any)) Message {
-		m := Hello{Versions: []uint64{1}, MaxFrame: 65536}.Message()
+		m := must(Hello{Versions: []uint64{1}, MaxFrame: 65536}.Message())
 		edit(m.Body.(map[string]any))
 		return m
 	}
 	welcome := func(edit func(map[string]any)) Message {
-		m := Welcome{Version: 1, Session: "s", Token: NewResumeToken(), MaxFrame: 65536, HeartbeatMS: 1}.Message()
+		m := must(Welcome{Version: 1, Session: "s", Token: NewResumeToken(), MaxFrame: 65536, HeartbeatMS: 1}.Message())
 		edit(m.Body.(map[string]any))
 		return m
 	}
@@ -131,12 +140,12 @@ func TestParseRejects(t *testing.T) {
 		{"token not bytes", parseErr(ParseWelcome), welcome(func(b map[string]any) { b["token"] = "secret" })},
 		{"resume window missing", parseErr(ParseWelcome), welcome(func(b map[string]any) { delete(b, "resume_window_ms") })},
 		{"resumed without ack", parseErr(ParseResumed), func() Message {
-			m := Resumed{Welcome: Welcome{Version: 1, Session: "s", Token: NewResumeToken(), MaxFrame: 65536, HeartbeatMS: 1}}.Message()
+			m := must(Resumed{Welcome: Welcome{Version: 1, Session: "s", Token: NewResumeToken(), MaxFrame: 65536, HeartbeatMS: 1}}.Message())
 			delete(m.Body.(map[string]any), "last_received")
 			return m
 		}()},
 		{"resume without token", parseErr(ParseResume), func() Message {
-			m := Resume{Versions: []uint64{1}, MaxFrame: 65536, Session: "s", Token: NewResumeToken()}.Message()
+			m := must(Resume{Versions: []uint64{1}, MaxFrame: 65536, Session: "s", Token: NewResumeToken()}.Message())
 			delete(m.Body.(map[string]any), "token")
 			return m
 		}()},
@@ -152,6 +161,60 @@ func TestParseRejects(t *testing.T) {
 				t.Fatalf("err = %v, want ErrInvalidMessage", err)
 			}
 		})
+	}
+}
+
+func TestBuildersRejectInvalidBodies(t *testing.T) {
+	token := NewResumeToken()
+	welcome := Welcome{Version: 1, Session: "s", Token: token, MaxFrame: 65536, HeartbeatMS: 1}
+	cases := []struct {
+		name  string
+		build func() (Message, error)
+	}{
+		{"hello without versions", Hello{MaxFrame: 65536}.Message},
+		{"hello with max frame 0", Hello{Versions: []uint64{1}}.Message},
+		{"hello with client too long", Hello{Versions: []uint64{1}, MaxFrame: 65536,
+			Client: strings.Repeat("c", MaxClientLen+1)}.Message},
+		{"welcome with empty session", func() (Message, error) {
+			w := welcome
+			w.Session = ""
+			return w.Message()
+		}},
+		{"welcome with empty token", func() (Message, error) {
+			w := welcome
+			w.Token = nil
+			return w.Message()
+		}},
+		{"welcome with heartbeat 0", func() (Message, error) {
+			w := welcome
+			w.HeartbeatMS = 0
+			return w.Message()
+		}},
+		{"resume with empty token", Resume{Versions: []uint64{1}, MaxFrame: 65536, Session: "s"}.Message},
+		{"resumed with max frame 0", func() (Message, error) {
+			w := welcome
+			w.MaxFrame = 0
+			return Resumed{Welcome: w}.Message()
+		}},
+		{"bye with reason too long", Bye{Reason: strings.Repeat("r", MaxNameLen+1)}.Message},
+		{"error without code", func() (Message, error) { return NewError(0, 0, ErrorBody{}) }},
+		{"error text too long", func() (Message, error) {
+			return NewError(0, 0, ErrorBody{Code: CodeInternal, Text: strings.Repeat("x", MaxErrorTextLen+1)})
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if _, err := c.build(); !errors.Is(err, ErrInvalidMessage) {
+				t.Fatalf("err = %v, want ErrInvalidMessage", err)
+			}
+		})
+	}
+}
+
+func TestByeLeavesOutEmptyReason(t *testing.T) {
+	m := must(Bye{}.Message())
+	if _, ok := m.Body.(map[string]any)["reason"]; ok {
+		t.Fatalf("empty reason was written: %#v", m.Body)
 	}
 }
 

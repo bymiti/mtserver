@@ -26,10 +26,16 @@ func Unmarshal(b []byte) (any, error) {
 // DecodeValue decodes one value from the start of b and returns it with the
 // number of bytes it used. Bytes after the value are left alone.
 func DecodeValue(b []byte) (any, int, error) {
-	return decodeValue(b, 0)
+	d := decoder{left: MaxValues - 1}
+	return d.value(b, 0)
 }
 
-func decodeValue(b []byte, depth int) (any, int, error) {
+// decoder carries the value budget shared by one top-level decode.
+type decoder struct {
+	left int // values the input may still hold, after the top-level one
+}
+
+func (d *decoder) value(b []byte, depth int) (any, int, error) {
 	if len(b) == 0 {
 		return nil, 0, fmt.Errorf("%w: missing value", ErrMalformed)
 	}
@@ -76,22 +82,20 @@ func decodeValue(b []byte, depth int) (any, int, error) {
 		}
 		return append([]byte{}, raw...), 1 + n, nil
 	case TagArray:
-		return decodeArray(rest, depth+1)
+		return d.array(rest, depth+1)
 	case TagMap:
-		return decodeMap(rest, depth+1)
+		return d.mapValue(rest, depth+1)
 	default:
 		return nil, 0, fmt.Errorf("%w: unknown type tag 0x%02x", ErrMalformed, tag)
 	}
 }
 
-// preallocLimit caps how many elements a decoder reserves room for up
-// front. Larger containers grow as their elements are decoded, so memory
-// follows the input actually read, not the count it claims.
-const preallocLimit = 16
-
-// readCount reads an element count and checks it against the bytes left.
-// Every element takes at least one byte.
-func readCount(b []byte) (int, int, error) {
+// count reads an element count, checks it against the bytes left (every
+// element takes at least one byte) and charges it to the value budget before
+// anything is allocated. Forged counts therefore fail at once, and a
+// container can reserve room for exactly its count: all reservations of one
+// decode together stay within MaxValues slots.
+func (d *decoder) count(b []byte) (int, int, error) {
 	c, n, err := ReadUvarint(b)
 	if err != nil {
 		return 0, 0, err
@@ -99,24 +103,32 @@ func readCount(b []byte) (int, int, error) {
 	if c > uint64(len(b)-n) {
 		return 0, 0, fmt.Errorf("%w: count %d exceeds remaining input", ErrMalformed, c)
 	}
+	if c > uint64(d.left) {
+		return 0, 0, errTooManyValuesInput
+	}
+	d.left -= int(c)
 	return int(c), n, nil
 }
+
+// errTooManyValuesInput reports input holding more than MaxValues values. It
+// matches both ErrMalformed and ErrTooManyValues.
+var errTooManyValuesInput = fmt.Errorf("%w: %w", ErrMalformed, ErrTooManyValues)
 
 // errTooDeepInput reports input nested past MaxDepth. It matches both
 // ErrMalformed and ErrTooDeep.
 var errTooDeepInput = fmt.Errorf("%w: %w", ErrMalformed, ErrTooDeep)
 
-func decodeArray(b []byte, depth int) (any, int, error) {
+func (d *decoder) array(b []byte, depth int) (any, int, error) {
 	if depth > MaxDepth {
 		return nil, 0, errTooDeepInput
 	}
-	count, off, err := readCount(b)
+	count, off, err := d.count(b)
 	if err != nil {
 		return nil, 0, err
 	}
-	arr := make([]any, 0, min(count, preallocLimit))
+	arr := make([]any, 0, count)
 	for range count {
-		v, n, err := decodeValue(b[off:], depth)
+		v, n, err := d.value(b[off:], depth)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -126,15 +138,15 @@ func decodeArray(b []byte, depth int) (any, int, error) {
 	return arr, 1 + off, nil
 }
 
-func decodeMap(b []byte, depth int) (any, int, error) {
+func (d *decoder) mapValue(b []byte, depth int) (any, int, error) {
 	if depth > MaxDepth {
 		return nil, 0, errTooDeepInput
 	}
-	count, off, err := readCount(b)
+	count, off, err := d.count(b)
 	if err != nil {
 		return nil, 0, err
 	}
-	m := make(map[string]any, min(count, preallocLimit))
+	m := make(map[string]any, count)
 	prev := ""
 	for i := range count {
 		k, n, err := readString(b[off:])
@@ -146,7 +158,7 @@ func decodeMap(b []byte, depth int) (any, int, error) {
 		}
 		prev = k
 		off += n
-		v, n, err := decodeValue(b[off:], depth)
+		v, n, err := d.value(b[off:], depth)
 		if err != nil {
 			return nil, 0, err
 		}

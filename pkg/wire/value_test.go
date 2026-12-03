@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"math"
 	"reflect"
 	"runtime"
@@ -268,6 +269,86 @@ func TestForgedCountsDoNotDriveAllocation(t *testing.T) {
 		runtime.ReadMemStats(&after)
 		if got := after.TotalAlloc - before.TotalAlloc; got > 1<<20 {
 			t.Fatalf("tag %#x: decoding allocated %d bytes for a %d-byte input", tag, got, len(b))
+		}
+	}
+}
+
+// allocated returns the bytes allocated while f runs.
+func allocated(f func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	f()
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc
+}
+
+// container encodes a top-level array or map holding n copies of elem; for
+// a map, each entry gets a distinct key.
+func container(tag byte, n int, elem []byte) []byte {
+	b := AppendUvarint([]byte{tag}, uint64(n))
+	for i := range n {
+		if tag == TagMap {
+			key := fmt.Sprintf("%07d", i) // fixed width keeps keys ascending
+			b = AppendUvarint(b, uint64(len(key)))
+			b = append(b, key...)
+		}
+		b = append(b, elem...)
+	}
+	return b
+}
+
+func TestValueLimit(t *testing.T) {
+	full := container(TagArray, MaxValues-1, []byte{TagNull})
+	if _, err := Unmarshal(full); err != nil {
+		t.Fatalf("%d values: %v", MaxValues, err)
+	}
+	over := container(TagArray, MaxValues, []byte{TagNull})
+	if _, err := Unmarshal(over); !errors.Is(err, ErrMalformed) || !errors.Is(err, ErrTooManyValues) {
+		t.Fatalf("%d values: err = %v, want ErrMalformed and ErrTooManyValues", MaxValues+1, err)
+	}
+	// Nested containers share one budget.
+	half := container(TagArray, MaxValues/2, []byte{TagNull})
+	nested := container(TagArray, 2, half)
+	if _, err := Unmarshal(nested); !errors.Is(err, ErrTooManyValues) {
+		t.Fatalf("nested: err = %v, want ErrTooManyValues", err)
+	}
+
+	if _, err := Marshal(make([]any, MaxValues-1)); err != nil {
+		t.Fatalf("Marshal %d values: %v", MaxValues, err)
+	}
+	if _, err := Marshal(make([]any, MaxValues)); !errors.Is(err, ErrTooManyValues) {
+		t.Fatalf("Marshal %d values: err = %v, want ErrTooManyValues", MaxValues+1, err)
+	}
+	inner := make([]any, MaxValues/2)
+	if _, err := Marshal(map[string]any{"a": inner, "b": inner}); !errors.Is(err, ErrTooManyValues) {
+		t.Fatalf("Marshal nested: err = %v, want ErrTooManyValues", err)
+	}
+}
+
+// maxDecodeAlloc bounds what decoding any input may allocate beyond a copy
+// of the input itself, whatever the input's size.
+const maxDecodeAlloc = 16 << 20
+
+// Dense inputs pack the most values into the fewest bytes. Decoding them
+// must stay within a fixed bound, not grow with the input.
+func TestDenseInputAllocationIsBounded(t *testing.T) {
+	shapes := []struct {
+		name string
+		b    []byte
+	}{
+		{"nulls", container(TagArray, MaxValues-1, []byte{TagNull})},
+		{"empty arrays", container(TagArray, MaxValues-1, []byte{TagArray, 0})},
+		{"empty maps", container(TagArray, MaxValues-1, []byte{TagMap, 0})},
+		{"one-entry maps", container(TagArray, MaxValues/2-1, []byte{TagMap, 1, 0, TagNull})},
+		{"map of nulls", container(TagMap, MaxValues-1, []byte{TagNull})},
+		{"over the limit", container(TagArray, 1<<20, []byte{TagMap, 0})},
+	}
+	for _, s := range shapes {
+		got := allocated(func() { _, _ = Unmarshal(s.b) })
+		t.Logf("%s: %d input bytes, %d allocated", s.name, len(s.b), got)
+		if got > maxDecodeAlloc+uint64(len(s.b)) {
+			t.Fatalf("%s: decoding %d bytes allocated %d", s.name, len(s.b), got)
 		}
 	}
 }

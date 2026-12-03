@@ -61,8 +61,8 @@ Each side announces the largest frame it accepts in the handshake
 (`max_frame`), and the other side never sends a larger one. The limit counts
 payload bytes, both on the wire and, for a compressed frame, after
 decompression. A receiver checks `length` against its limit before it reads or
-allocates the payload, and stops inflating a compressed payload once it passes
-the limit.
+allocates the payload, grows its buffer only as payload bytes arrive, and stops
+inflating a compressed payload once it passes the limit.
 
 A sender compresses only when that makes the payload smaller. A compressed
 payload must be one complete DEFLATE stream with nothing after it.
@@ -73,10 +73,16 @@ payload must be one complete DEFLATE stream with nothing after it.
 |---|---|
 | TCP, Unix socket | Frames follow each other on the stream. |
 | WebSocket | Each binary WebSocket message holds exactly one frame, header included. Text messages are invalid. |
-| UDP | Each datagram holds exactly one frame, header included. |
 
 The header is kept on message-based transports so every transport uses the
 same flags and limits.
+
+Version 1 runs only over transports that deliver every frame, once and in
+order. Message IDs, acknowledgements and replay rely on that: acknowledging
+the highest `id` received acknowledges every lower one. Version 1 defines no
+datagram transport such as UDP. One needs its own rules for binding a
+datagram to a session, authenticating each datagram, acknowledging with gaps
+and a frame limit that fits a datagram, and is left to a later version.
 
 ### Example
 
@@ -114,10 +120,15 @@ A value starts with a one-byte tag:
 - **Map keys** are strings, sorted in ascending byte order, unique.
 - **Nesting:** arrays and maps nest at most 64 deep; the top-level container
   is depth 1.
+- **Value limit:** one encoded value holds at most 65 536 values, itself and
+  every nested value included. Each array element and each map entry counts
+  as one value; map keys do not count. Encoders refuse a larger value and
+  decoders reject it, so the memory one decoded value takes has a fixed bound
+  beyond its own bytes, whatever the frame size.
 - **Counts and lengths** never exceed the bytes left in the input; every array
-  element and map entry takes at least one byte. A decoder rejects a larger
-  count at once, and does not reserve memory for more than a few elements
-  before it has decoded them, so a forged count cannot drive allocation.
+  element and map entry takes at least one byte. A decoder charges each count
+  against the value limit as soon as it reads it, before it reserves memory,
+  so a forged count fails at once.
 
 ### Examples
 
@@ -151,13 +162,13 @@ kind:1 | id:varint | reply_to:varint | target_type:1 | [target_id:varint] | name
 | `id` | Session sequence number; see [Message IDs](#message-ids). |
 | `reply_to` | The `id` of the request a reply or error answers, else 0. |
 | `target_type` | `0` none (the server itself), `1` room, `2` game. |
-| `target_id` | The room or game ID. Present only when `target_type` is not 0. |
+| `target_id` | The room or game ID, ≥ 1. Present only when `target_type` is not 0. |
 | `name` | What a request or message is about, such as `join` or `move`; at most 255 bytes of UTF-8. |
 | `body` | Exactly one value, filling the rest of the payload. Null when there is nothing to send. |
 
 For a message from a client, the target is the destination. For a message to
 a client, it is the room or game the message comes from. Rooms and games are
-always addressed by ID.
+always addressed by ID. Room and game IDs start at 1; 0 names no room or game.
 
 ### Kinds
 
@@ -182,9 +193,13 @@ and `name` are all zero or empty. Kinds 5 to 8 are **session** messages.
   `id`.
 - A **message** is one-way and gets no answer.
 - An **error** answers a request when `reply_to` is set; it is then a session
-  message and has an `id`. An error with `id` 0 belongs to the connection, not
-  the session, and is not replayed on resume; handshake failures are sent
-  this way.
+  message and has an `id`.
+- An error with an `id` and `reply_to` 0 is an **unsolicited session error**:
+  it reports a failure that answers no request, such as a room failing to
+  handle a one-way message. It is numbered, acknowledged and replayed on
+  resume like any session message.
+- An error with `id` 0 belongs to the connection, not the session, and is not
+  replayed on resume; handshake failures are sent this way.
 
 ### Message IDs
 

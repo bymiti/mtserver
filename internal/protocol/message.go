@@ -68,7 +68,8 @@ const (
 )
 
 // Target addresses a room or game by ID. For a message from a client it is
-// the destination; for a message to a client it is the source.
+// the destination; for a message to a client it is the source. Room and game
+// IDs start at 1; ID 0 names no room or game.
 type Target struct {
 	Type TargetType
 	ID   uint64
@@ -82,8 +83,9 @@ type Message struct {
 	Kind Kind
 	// ID numbers session messages from 1, increasing by one per message on
 	// each side of a session. It is 0 for control messages and for an Error
-	// that belongs to the connection rather than the session; an Error that
-	// answers a request is part of the session and needs an ID.
+	// that belongs to the connection rather than the session. An Error with
+	// an ID is part of the session and is replayed on resume; one that
+	// answers a request always has an ID.
 	ID uint64
 	// ReplyTo is the ID of the Request that a Reply or Error answers.
 	ReplyTo uint64
@@ -112,6 +114,9 @@ func (m *Message) Validate() error {
 			return invalid("target ID without a target type")
 		}
 	case TargetRoom, TargetGame:
+		if m.Target.ID == 0 {
+			return invalid("a room or game target needs an ID of at least 1")
+		}
 	default:
 		return invalid("unknown target type %d", byte(m.Target.Type))
 	}

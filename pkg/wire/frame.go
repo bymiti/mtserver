@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 )
 
 // HeaderSize is the size of a frame header: a 4-byte big-endian payload
@@ -62,7 +63,7 @@ func AppendFrame(dst, payload []byte, flags Flags) []byte {
 }
 
 // ParseFrame decodes one whole frame from b, as used by transports that keep
-// message boundaries (one WebSocket message or one UDP datagram per frame).
+// message boundaries (one WebSocket message per frame).
 // b must hold exactly one frame. It returns the payload, decompressed if the
 // frame was compressed.
 func ParseFrame(b []byte, maxSize int) ([]byte, error) {
@@ -152,14 +153,34 @@ func (fr *FrameReader) ReadFrame() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := make([]byte, length)
-	if _, err := io.ReadFull(fr.r, p); err != nil {
-		if errors.Is(err, io.EOF) {
-			err = io.ErrUnexpectedEOF
-		}
+	p, err := readPayload(fr.r, int(length))
+	if err != nil {
 		return nil, err
 	}
 	return finishPayload(p, flags, fr.max)
+}
+
+// readChunk is the most payload memory a reader reserves ahead of the bytes
+// that have arrived. Larger payloads grow as they are read, so a peer that
+// sends only a header cannot hold a whole frame's worth of memory.
+const readChunk = 64 << 10
+
+// readPayload reads exactly n bytes from r, growing the buffer at most
+// twofold over the bytes received so far.
+func readPayload(r io.Reader, n int) ([]byte, error) {
+	p := make([]byte, 0, min(n, readChunk))
+	for len(p) < n {
+		have := len(p)
+		next := have + min(n-have, max(have, readChunk))
+		p = slices.Grow(p, next-have)[:next]
+		if _, err := io.ReadFull(r, p[have:]); err != nil {
+			if errors.Is(err, io.EOF) {
+				err = io.ErrUnexpectedEOF
+			}
+			return nil, err
+		}
+	}
+	return p, nil
 }
 
 // FrameWriter writes frames to a byte stream, or builds whole frames for
@@ -200,12 +221,25 @@ func (fw *FrameWriter) AppendFrame(dst, payload []byte) ([]byte, error) {
 		if err != nil {
 			return dst, err
 		}
-		if len(z) < len(payload) {
-			return AppendFrame(dst, z, FlagDeflate), nil
+		small := len(z) < len(payload)
+		if small {
+			dst = AppendFrame(dst, z, FlagDeflate)
+		}
+		// z aliases zbuf, so zbuf is released only after z was copied.
+		if fw.zbuf.Cap() > keepBuffer {
+			fw.zbuf = bytes.Buffer{}
+		}
+		if small {
+			return dst, nil
 		}
 	}
 	return AppendFrame(dst, payload, 0), nil
 }
+
+// keepBuffer is the largest scratch buffer a FrameWriter keeps between
+// frames. A bigger one, grown by an occasional large frame, is released, so
+// an idle writer does not hold memory sized for its largest frame ever.
+const keepBuffer = 64 << 10
 
 // WriteFrame writes one frame holding payload with a single Write call.
 func (fw *FrameWriter) WriteFrame(payload []byte) error {
@@ -213,8 +247,12 @@ func (fw *FrameWriter) WriteFrame(payload []byte) error {
 	if err != nil {
 		return err
 	}
-	fw.buf = b
 	_, err = fw.w.Write(b)
+	if cap(b) <= keepBuffer {
+		fw.buf = b
+	} else {
+		fw.buf = nil
+	}
 	return err
 }
 

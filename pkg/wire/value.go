@@ -28,6 +28,11 @@ const (
 // the decoder accepts. The top-level container is depth 1.
 const MaxDepth = 64
 
+// MaxValues is the most values one encoded value may hold, itself and every
+// nested value included; a map entry counts as one value, its key does not.
+// It bounds the memory a decoder spends on a single input whatever its size.
+const MaxValues = 1 << 16
+
 var (
 	// ErrMalformed reports input that is not a valid canonical encoding.
 	ErrMalformed = errors.New("wire: malformed input")
@@ -36,6 +41,9 @@ var (
 	// ErrTooDeep reports nesting deeper than MaxDepth. When decoding, it
 	// comes wrapped together with ErrMalformed.
 	ErrTooDeep = errors.New("wire: nesting too deep")
+	// ErrTooManyValues reports a value holding more than MaxValues values.
+	// When decoding, it comes wrapped together with ErrMalformed.
+	ErrTooManyValues = errors.New("wire: too many values")
 )
 
 // Marshal encodes v. See AppendValue for the Go types it accepts.
@@ -50,11 +58,27 @@ func Marshal(v any) ([]byte, error) {
 // Signed integers encode as int and unsigned integers as uint. Strings and
 // map keys must be valid UTF-8. Map entries are written in ascending byte
 // order of their keys, so equal values always encode to equal bytes.
+// It refuses a value that holds more than MaxValues values.
 func AppendValue(dst []byte, v any) ([]byte, error) {
-	return appendValue(dst, v, 0)
+	e := encoder{left: MaxValues - 1}
+	return e.value(dst, v, 0)
 }
 
-func appendValue(dst []byte, v any, depth int) ([]byte, error) {
+// encoder carries the value budget shared by one top-level encode.
+type encoder struct {
+	left int // values still allowed, after the top-level one
+}
+
+// charge takes n nested values from the budget.
+func (e *encoder) charge(n int) error {
+	if n > e.left {
+		return ErrTooManyValues
+	}
+	e.left -= n
+	return nil
+}
+
+func (e *encoder) value(dst []byte, v any, depth int) ([]byte, error) {
 	switch x := v.(type) {
 	case nil:
 		return append(dst, TagNull), nil
@@ -104,10 +128,13 @@ func appendValue(dst []byte, v any, depth int) ([]byte, error) {
 		if depth >= MaxDepth {
 			return dst, ErrTooDeep
 		}
+		if err := e.charge(len(x)); err != nil {
+			return dst, err
+		}
 		dst = AppendUvarint(append(dst, TagArray), uint64(len(x)))
 		var err error
-		for _, e := range x {
-			if dst, err = appendValue(dst, e, depth+1); err != nil {
+		for _, el := range x {
+			if dst, err = e.value(dst, el, depth+1); err != nil {
 				return dst, err
 			}
 		}
@@ -115,6 +142,9 @@ func appendValue(dst []byte, v any, depth int) ([]byte, error) {
 	case map[string]any:
 		if depth >= MaxDepth {
 			return dst, ErrTooDeep
+		}
+		if err := e.charge(len(x)); err != nil {
+			return dst, err
 		}
 		keys := make([]string, 0, len(x))
 		for k := range x {
@@ -129,7 +159,7 @@ func appendValue(dst []byte, v any, depth int) ([]byte, error) {
 		for _, k := range keys {
 			dst = AppendUvarint(dst, uint64(len(k)))
 			dst = append(dst, k...)
-			if dst, err = appendValue(dst, x[k], depth+1); err != nil {
+			if dst, err = e.value(dst, x[k], depth+1); err != nil {
 				return dst, err
 			}
 		}

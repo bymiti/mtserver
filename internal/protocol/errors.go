@@ -39,8 +39,9 @@ func (e ErrorBody) Error() string {
 // NewError returns an error message. replyTo is the request it answers, or
 // 0. id is the sender's next session message ID, or 0 for an error that
 // belongs to the connection, such as a failed handshake; an error that
-// answers a request always has an ID.
-func NewError(id, replyTo uint64, e ErrorBody) Message {
+// answers a request always has an ID. It fails when the code is empty or the
+// code or text is too long.
+func NewError(id, replyTo uint64, e ErrorBody) (Message, error) {
 	body := map[string]any{"code": string(e.Code)}
 	if e.Text != "" {
 		body["message"] = e.Text
@@ -48,7 +49,7 @@ func NewError(id, replyTo uint64, e ErrorBody) Message {
 	if e.Details != nil {
 		body["details"] = e.Details
 	}
-	return Message{Kind: KindError, ID: id, ReplyTo: replyTo, Body: body}
+	return checked(Message{Kind: KindError, ID: id, ReplyTo: replyTo, Body: body}, ParseError)
 }
 
 // ParseError reads an error message. Codes not listed here are accepted, so

@@ -35,7 +35,7 @@ func TestMessageGolden(t *testing.T) {
 		},
 		{
 			"hello",
-			Hello{Versions: []uint64{1}, MaxFrame: 65536}.Message(),
+			must(Hello{Versions: []uint64{1}, MaxFrame: 65536}.Message()),
 			"01 00 00 00 00 0a 02 09 6d61785f6672616d65 04 808004 08 76657273696f6e73 09 01 04 01",
 		},
 		{
@@ -70,10 +70,12 @@ func TestMessageRoundTrip(t *testing.T) {
 		{Kind: KindRequest, ID: 1, Name: "rooms.list"},
 		{Kind: KindMessage, ID: 1 << 40, Target: Target{TargetGame, 1<<64 - 1}, Name: "chat",
 			Body: map[string]any{"text": "gg", "to": []any{int64(-1), nil}}},
-		{Kind: KindMessage, ID: 9, Target: Target{TargetRoom, 0}, Name: "move", Body: []byte{1, 2}},
+		{Kind: KindMessage, ID: 9, Target: Target{TargetRoom, 1}, Name: "move", Body: []byte{1, 2}},
 		{Kind: KindReply, ID: 2, ReplyTo: 1, Target: Target{TargetRoom, 3}, Body: true},
 		{Kind: KindError, ID: 3, ReplyTo: 4, Body: map[string]any{"code": "not_found"}},
 		{Kind: KindError, Body: map[string]any{"code": "bad_frame"}},
+		// An error with an ID that answers no request is an unsolicited
+		// session error, numbered and replayed like any session message.
 		{Kind: KindError, ID: 5, Body: map[string]any{"code": "internal"}},
 		{Kind: KindPing, Body: map[string]any{"last_received": uint64(0)}},
 		{Kind: KindBye},
@@ -115,6 +117,8 @@ func TestValidateRejects(t *testing.T) {
 		{"error answering without ID", Message{Kind: KindError, ReplyTo: 1}},
 		{"unknown target type", Message{Kind: KindRequest, ID: 1, Name: "x", Target: Target{3, 1}}},
 		{"target ID without type", Message{Kind: KindRequest, ID: 1, Name: "x", Target: Target{TargetNone, 1}}},
+		{"room ID zero", Message{Kind: KindRequest, ID: 1, Name: "x", Target: Target{TargetRoom, 0}}},
+		{"game ID zero", Message{Kind: KindMessage, ID: 1, Name: "x", Target: Target{TargetGame, 0}}},
 		{"name too long", Message{Kind: KindRequest, ID: 1, Name: strings.Repeat("n", MaxNameLen+1)}},
 		{"name not UTF-8", Message{Kind: KindRequest, ID: 1, Name: "\xff"}},
 	}

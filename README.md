@@ -4,9 +4,12 @@ An open-source multiplayer game server written in Go.
 
 **Status:** early development. The core process connects to Postgres and
 Redis, applies its database migrations on start, accepts clients over TCP and
-WebSocket using its binary protocol, with session resume, and can serve the
-store API on a Unix socket; rooms and game runtimes are not built yet. See [docs/architecture.md](docs/architecture.md)
-for the design and [docs/protocol.md](docs/protocol.md) for the protocol.
+WebSocket using its binary protocol, with session resume, serves the store
+API on a Unix socket, and runs games as separate processes, written with the
+Go SDK in `sdk/go`; the WASM runtime is not built yet. See
+[docs/architecture.md](docs/architecture.md) for the design,
+[docs/protocol.md](docs/protocol.md) for the client protocol and
+[docs/game-contract.md](docs/game-contract.md) for the game contract.
 
 gopherserver is inspired by SmartFoxServer. It uses its own protocol and code;
 SmartFoxServer is a product of gotoAndPlay, and this project is not affiliated
@@ -30,6 +33,22 @@ Clients connect over TCP on port 7300 and over WebSocket on port 7301. Set
 `game.example.com`) to let browser pages from other origins connect.
 Set `GOPHERSERVER_STORE_SOCKET` to a file path to serve the store API to
 games on a Unix socket there; it is off when unset.
+
+To run the tic-tac-toe example as a game process the server starts:
+
+```sh
+mkdir -p /tmp/gs
+go build -o /tmp/gs/tictactoe ./examples/tictactoe/cmd/tictactoe
+export GOPHERSERVER_STORE_SOCKET=/tmp/gs/store.sock
+export GOPHERSERVER_GAMES='1:tictactoe:spawn:/tmp/gs/tictactoe'
+go run ./cmd/gopherserver
+```
+
+Clients then create a room with the request `room.create` to game 1 and
+play it as [examples/tictactoe](examples/tictactoe/tictactoe.go) describes.
+`GOPHERSERVER_GAMES` takes comma-separated `id:name:spawn:command` and
+`id:name:attach:socket` entries; [docs/game-contract.md](docs/game-contract.md)
+explains both.
 
 Run the tests, including the integration tests against the compose stack:
 

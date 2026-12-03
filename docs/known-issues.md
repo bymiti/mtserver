@@ -16,11 +16,15 @@ Limits of gopherserver as it is built today.
   session in Redis, but the core does not record players there yet.
 - **No rate limits on clients.** Nothing limits how many connections a
   client opens, how many rooms it creates over time or how many requests
-  it sends. What clients make the server hold is bounded: messages waiting
-  for a room, lobby events waiting for a room and room creations under way
-  past the room buffer get `rate_limited`, as do one-way messages past
-  what the next tick can carry ([lobby.md](lobby.md)). Put a proxy or
-  firewall in front for public servers.
+  it sends. What clients make the server hold is bounded: lobby events
+  waiting for a room and room creations under way past the room buffer get
+  `rate_limited` ([lobby.md](lobby.md)), as do one-way messages past what
+  the next tick can carry ([real-time.md](real-time.md)). Messages waiting
+  for a room, game or the server past the room buffer are not refused:
+  the server stops reading that client's connection until there is room,
+  for up to the gateway's write timeout (10 s), and then answers `internal`
+  ([protocol.md](protocol.md#messages)). Put a proxy or firewall in front
+  for public servers.
 - **Game processes left by a crash are found on Linux only.** A core
   started after a crash stops the game processes the crashed core left
   running by finding them through their sockets, which needs Linux.

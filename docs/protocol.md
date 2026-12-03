@@ -278,6 +278,13 @@ and `name` are all zero or empty. Kinds 5 to 8 are **session** messages.
   it reports a failure that answers no request, such as a room failing to
   handle a one-way message. It is numbered, acknowledged and replayed on
   resume like any session message.
+- A request or one-way message whose room, game or server already has the
+  core's room buffer (256) of client messages waiting is not refused at
+  once: the server reads nothing more from the connection until it can
+  pass the message on. When it still cannot after the gateway's write
+  timeout (10 s), the message is dropped and the client gets `internal`,
+  answering the request, or as an unsolicited error for a one-way message.
+  A datagram's message is dropped instead ([Delivery](#delivery)).
 - A session message larger than the client's `max_frame` is not sent. The
   client gets an `internal` error with `details` set to `{"size": its size}`
   in its place, answering the request when the message was a reply.

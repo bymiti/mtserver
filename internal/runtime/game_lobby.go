@@ -147,8 +147,13 @@ func (g *game) quickJoin(ev quickJoin) {
 func (g *game) pickRoom(ev quickJoin) *room {
 	var best *room
 	bestPlayers := -1
+	g.mu.Lock()
+	current := g.current
+	g.mu.Unlock()
 	for _, r := range g.sortedRooms() {
-		if slices.Contains(ev.tried, r.id) || !r.openTo(ev.session, ev.filters) {
+		// A room on a draining version takes no quick joins, so the
+		// version can drain.
+		if r.v != current || slices.Contains(ev.tried, r.id) || !r.openTo(ev.session, ev.filters) {
 			continue
 		}
 		if n := r.players(); n > bestPlayers {

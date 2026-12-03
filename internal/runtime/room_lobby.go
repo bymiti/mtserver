@@ -255,7 +255,7 @@ func (r *room) info() map[string]any {
 	for i, p := range order {
 		players[i] = map[string]any{"player": p, "vars": varsValue(r.g.rt.userVars(p))}
 	}
-	out["game"] = r.g.spec.ID
+	out["game"] = r.g.id
 	out["members"] = players
 	return out
 }

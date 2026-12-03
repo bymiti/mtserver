@@ -1,0 +1,157 @@
+package runtime
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"reflect"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/goforgames/gopherserver/internal/bus"
+	"github.com/goforgames/gopherserver/internal/contract"
+)
+
+// versionsOf returns the status of game id's versions.
+func versionsOf(t *testing.T, e *testEnv, id uint64) []VersionStatus {
+	t.Helper()
+	for _, g := range e.rt.Games() {
+		if g.ID == id {
+			return g.Versions
+		}
+	}
+	t.Fatalf("no game %d", id)
+	return nil
+}
+
+// numbersOf returns the numbers of versions, and the current one.
+func numbersOf(vs []VersionStatus) (numbers []uint64, current uint64) {
+	for _, v := range vs {
+		numbers = append(numbers, v.Number)
+		if v.Current {
+			current = v.Number
+		}
+	}
+	return numbers, current
+}
+
+// TestVersionUpdate loads a second version of a game while a room runs on
+// the first: new rooms and quick joins go to the new version, the old room
+// plays on until it ends, and then the old version unloads. A third
+// version replaces the second, which an unload then closes at once.
+func TestVersionUpdate(t *testing.T) {
+	bothKinds(t, func(t *testing.T, spec specFunc) {
+		dir := socketDir(t)
+		e := startRuntimeWith(t, func(c *Config) { c.StoreSocket = filepath.Join(dir, "store.sock") }, spec(1, "probe", 0))
+		ada, bob, cy, dan := e.player(t, "ada"), e.player(t, "bob"), e.player(t, "cy"), e.player(t, "dan")
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+
+		old := ada.createRoom(1, nil)
+		oldPID := wantReply(t, ada.request(bus.Room(old), "pid", nil))
+
+		next := spec(1, "probe", 0)
+		next.Socket = "" // the runtime picks one beside the store socket
+		st, err := e.rt.LoadVersion(ctx, 1, next)
+		if err != nil {
+			t.Fatalf("LoadVersion: %v", err)
+		}
+		if st.Number != 2 || !st.Current || !st.Running || st.GameVersion != "0.1.0" || st.StateVersion != 3 {
+			t.Fatalf("loaded %+v", st)
+		}
+		if next.Command != "" && st.Location != "process:"+filepath.Join(dir, "game-1-2.sock") {
+			t.Fatalf("loaded at %s", st.Location)
+		}
+		vs := versionsOf(t, e, 1)
+		if len(vs) != 2 || !vs[0].Draining || vs[0].Current || !reflect.DeepEqual(vs[0].Rooms, []uint64{old}) {
+			t.Fatalf("versions %+v", vs)
+		}
+
+		// New rooms start on the new version, and a quick join skips the
+		// old room although it has as many players and a lower ID.
+		fresh := cy.createRoom(1, nil)
+		if fresh <= old {
+			t.Fatalf("new room %d, old %d", fresh, old)
+		}
+		got := wantReply(t, dan.request(bus.Game(1), contract.ClientQuickJoin, nil)).(map[string]any)
+		if got["room"] != fresh {
+			t.Fatalf("quick join went to %v, want %d", got["room"], fresh)
+		}
+		dan.expect("welcome")
+		if vs := versionsOf(t, e, 1); !reflect.DeepEqual(vs[1].Rooms, []uint64{fresh}) {
+			t.Fatalf("versions %+v", vs)
+		}
+		if next.Command != "" {
+			if pid := wantReply(t, cy.request(bus.Room(fresh), "pid", nil)); pid == oldPID {
+				t.Fatalf("the new version runs in the old process %v", pid)
+			}
+		}
+
+		// The old room plays on, takes a joiner, and unloads its version
+		// once it ends.
+		bob.join(bus.Room(old))
+		if got := wantReply(t, ada.request(bus.Room(old), "echo", "still here")); got != "still here" {
+			t.Fatalf("echo %v", got)
+		}
+		wantReply(t, ada.request(bus.Room(old), contract.ClientLeaveRoom, nil))
+		bob.expect("left")
+		wantReply(t, bob.request(bus.Room(old), contract.ClientLeaveRoom, nil))
+		eventually(t, "the old version to unload", func() bool {
+			n, current := numbersOf(versionsOf(t, e, 1))
+			return reflect.DeepEqual(n, []uint64{2}) && current == 2
+		})
+		if pid, ok := oldPID.(uint64); ok && next.Command != "" {
+			eventually(t, "the old process to exit", func() bool {
+				return errors.Is(syscall.Kill(int(pid), 0), syscall.ESRCH)
+			})
+		}
+
+		// Errors leave the versions as they were.
+		if err := e.rt.UnloadVersion(ctx, 1, 2); !errors.Is(err, ErrCurrentVersion) {
+			t.Fatalf("unloading the current version: %v", err)
+		}
+		if err := e.rt.UnloadVersion(ctx, 1, 9); !errors.Is(err, ErrNoVersion) {
+			t.Fatalf("unloading no version: %v", err)
+		}
+		if _, err := e.rt.LoadVersion(ctx, 7, next); !errors.Is(err, ErrNoGame) {
+			t.Fatalf("loading for no game: %v", err)
+		}
+		bad := next
+		if bad.WASM != "" {
+			bad.WASM = filepath.Join(dir, "missing.wasm")
+		} else {
+			bad.Command = filepath.Join(dir, "missing")
+		}
+		if _, err := e.rt.LoadVersion(ctx, 1, bad); err == nil {
+			t.Fatal("a version that cannot start loaded")
+		}
+		if n, current := numbersOf(versionsOf(t, e, 1)); !reflect.DeepEqual(n, []uint64{2}) || current != 2 {
+			t.Fatalf("versions %v, current %d after a failed load", n, current)
+		}
+
+		// A third version replaces the second; unloading the second closes
+		// its room at once.
+		if st, err := e.rt.LoadVersion(ctx, 1, next); err != nil || st.Number != 4 {
+			t.Fatalf("LoadVersion: %+v, %v", st, err)
+		}
+		if err := e.rt.UnloadVersion(ctx, 1, 2); err != nil {
+			t.Fatalf("UnloadVersion: %v", err)
+		}
+		for _, p := range []*player{cy, dan} {
+			closed := p.expect(contract.ClientRoomClosed)
+			if want := map[string]any{"reason": contract.ReasonShutdown}; !reflect.DeepEqual(closed.Body, want) {
+				t.Fatalf("room closed %v", closed.Body)
+			}
+		}
+		if _, ok := e.reg.Get(fresh); ok {
+			t.Fatalf("room %d is still registered", fresh)
+		}
+		if n, current := numbersOf(versionsOf(t, e, 1)); !reflect.DeepEqual(n, []uint64{4}) || current != 4 {
+			t.Fatalf("versions %v, current %d after the unload", n, current)
+		}
+		if id := ada.createRoom(1, nil); !reflect.DeepEqual(versionsOf(t, e, 1)[0].Rooms, []uint64{id}) {
+			t.Fatalf("versions %+v", versionsOf(t, e, 1))
+		}
+	})
+}

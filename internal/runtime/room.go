@@ -29,12 +29,21 @@ type (
 		name string
 	}
 	// closeRoom closes the room, telling the game unless its link is
-	// lost.
+	// lost. With freeze set it stops the room for a core that takes over
+	// instead, and sends what that core needs on freeze.
 	closeRoom struct {
 		reason string
 		lost   bool
+		freeze chan<- roomState
 	}
 )
+
+// roomTimer is a timer the game set.
+type roomTimer struct {
+	t    *time.Timer
+	name string
+	at   time.Time // when it fires
+}
 
 // room is one room of a game. Its loop handles client messages and events
 // one at a time; the game's host calls read its members and timers under
@@ -42,6 +51,7 @@ type (
 // while the instance handles an event.
 type room struct {
 	g      *game
+	v      *version // the game version the room runs on
 	id     uint64
 	link   link
 	tick   time.Duration
@@ -60,14 +70,20 @@ type room struct {
 	// room's owner, so ownership passes on when the owner leaves.
 	order     []string
 	settings  roomSettings
-	timers    map[uint64]*time.Timer
+	timers    map[uint64]*roomTimer
 	lastTimer uint64
 	closed    bool
+
+	// Where a room taken over from another core carries on: its last
+	// tick and the one-way messages waiting for the next one.
+	ticks   uint64
+	waiting []any
 }
 
-func newRoom(g *game, lnk link, info gameInfo, id uint64, sub bus.Subscription, settings roomSettings) *room {
+func newRoom(g *game, v *version, lnk link, info gameInfo, id uint64, sub bus.Subscription, settings roomSettings) *room {
 	return &room{
 		g:        g,
+		v:        v,
 		id:       id,
 		link:     lnk,
 		tick:     info.tick,
@@ -76,7 +92,7 @@ func newRoom(g *game, lnk link, info gameInfo, id uint64, sub bus.Subscription, 
 		done:     make(chan struct{}),
 		members:  make(map[string]struct{}),
 		settings: settings,
-		timers:   make(map[uint64]*time.Timer),
+		timers:   make(map[uint64]*roomTimer),
 	}
 }
 
@@ -119,7 +135,12 @@ func (r *room) run() {
 		tickC = t.C
 	}
 	batch := newTickBatch(r.target())
-	var ticks uint64
+	for _, m := range r.waiting {
+		if entry, ok := m.(map[string]any); ok {
+			_ = batch.add(entry)
+		}
+	}
+	ticks := r.ticks
 	for {
 		var closing *closeRoom
 		select {
@@ -147,6 +168,10 @@ func (r *room) run() {
 			}
 		}
 		if closing != nil {
+			if closing.freeze != nil {
+				r.freeze(closing.freeze, batch, ticks)
+				return
+			}
 			r.finish(*closing)
 			return
 		}
@@ -363,8 +388,17 @@ func (r *room) setTimer(name string, delay time.Duration) (uint64, bool) {
 	}
 	r.lastTimer++
 	id := r.lastTimer
-	r.timers[id] = time.AfterFunc(delay, func() { r.events.push(timerFired{id: id, name: name}) })
+	r.startTimerLocked(id, name, delay)
 	return id, true
+}
+
+// startTimerLocked starts timer id, which fires after delay.
+func (r *room) startTimerLocked(id uint64, name string, delay time.Duration) {
+	r.timers[id] = &roomTimer{
+		t:    time.AfterFunc(delay, func() { r.events.push(timerFired{id: id, name: name}) }),
+		name: name,
+		at:   time.Now().Add(delay),
+	}
 }
 
 // cancelTimer stops a timer and reports whether it had not fired yet.
@@ -376,7 +410,7 @@ func (r *room) cancelTimer(id uint64) bool {
 		return false
 	}
 	delete(r.timers, id)
-	t.Stop()
+	t.t.Stop()
 	return true
 }
 
@@ -392,7 +426,7 @@ func (r *room) finish(c closeRoom) {
 	r.mu.Lock()
 	r.closed = true
 	for _, t := range r.timers {
-		t.Stop()
+		t.t.Stop()
 	}
 	clear(r.timers)
 	players := slices.Sorted(maps.Keys(r.members))

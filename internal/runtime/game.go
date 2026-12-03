@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -14,7 +14,6 @@ import (
 	"github.com/goforgames/gopherserver/internal/contract"
 	"github.com/goforgames/gopherserver/internal/protocol"
 	"github.com/goforgames/gopherserver/internal/registry"
-	"github.com/goforgames/gopherserver/internal/transport"
 )
 
 // gameInfo is what a game declares about itself when the core connects.
@@ -24,22 +23,23 @@ type gameInfo struct {
 	tick         time.Duration // time between ticks; 0 means no ticks
 }
 
-// game runs one game: it keeps its process reachable, answers create
-// requests at the game's bus address and owns the game's rooms.
+// game runs one game: it keeps its loaded versions running, answers
+// create requests at the game's bus address and owns the game's rooms.
 type game struct {
 	rt      *Runtime
-	spec    Spec
+	id      uint64
+	name    string
 	log     *slog.Logger
 	sub     bus.Subscription
 	busDone chan struct{} // closed once serveBus has returned
 
-	mu      sync.Mutex
-	conn    *gameConn   // a game process's connection; nil while not connected
-	module  *wasmModule // a WASM game's module; nil while not loaded
-	info    gameInfo
-	rooms   map[uint64]*room
-	closing bool
-	work    sync.WaitGroup // room creations and room loops
+	mu       sync.Mutex
+	versions []*version // loaded versions, oldest first
+	current  *version   // the version new rooms start on; nil while none
+	lastN    uint64     // the number of the last version loaded
+	rooms    map[uint64]*room
+	closing  bool
+	work     sync.WaitGroup // room creations and room loops
 }
 
 func newGame(rt *Runtime, spec Spec) (*game, error) {
@@ -49,130 +49,50 @@ func newGame(rt *Runtime, spec Spec) (*game, error) {
 	}
 	g := &game{
 		rt:      rt,
-		spec:    spec,
+		id:      spec.ID,
+		name:    spec.Name,
 		log:     rt.cfg.Logger.With("game", spec.Name),
 		sub:     sub,
 		busDone: make(chan struct{}),
 		rooms:   make(map[uint64]*room),
 	}
+	v := g.addVersionLocked(spec)
+	g.current = v
 	go g.serveBus()
 	return g, nil
 }
 
-// run keeps the game connected, or its WASM module loaded, until ctx
-// ends, then shuts it down.
-func (g *game) run(ctx context.Context) {
-	if g.spec.isWASM() {
-		g.runWASM(ctx)
-		return
-	}
-	delay := g.rt.cfg.RestartDelay
-	for {
-		var proc *process
-		if g.spec.spawned() {
-			p, err := startProcess(g.spec, g.rt.cfg.StoreSocket)
-			if err != nil {
-				g.log.Error("game process did not start", "err", err)
-			} else {
-				proc = p
-				g.log.Info("game process started", "pid", p.pid())
-			}
-		}
-		var conn *gameConn
-		var readDone chan struct{}
-		if proc != nil || !g.spec.spawned() {
-			var err error
-			conn, readDone, err = g.connect(ctx, proc)
-			if err != nil && ctx.Err() == nil {
-				g.log.Warn("game not reachable", "socket", g.spec.Socket, "err", err)
-			}
-		}
-		if conn == nil {
-			if proc != nil {
-				proc.stop(g.rt.cfg.StopTimeout)
-			}
-		} else {
-			connected := time.Now()
-			if lost := g.serve(ctx, conn, readDone, proc); !lost {
-				return // ctx ended; serve shut everything down
-			}
-			if time.Since(connected) >= stableAfter {
-				delay = g.rt.cfg.RestartDelay
-			}
-		}
-		if ctx.Err() != nil {
-			g.stopBus()
-			g.work.Wait()
-			return
-		}
-		t := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			t.Stop()
-			g.stopBus()
-			g.work.Wait()
-			return
-		case <-t.C:
-		}
-		delay = min(delay*2, g.rt.cfg.MaxRestartDelay)
-	}
+// addVersionLocked adds a version that runs as spec, not started yet.
+func (g *game) addVersionLocked(spec Spec) *version {
+	g.lastN++
+	v := newVersion(g, g.lastN, spec)
+	g.versions = append(g.versions, v)
+	return v
 }
 
-// connect reaches the game on its socket and asks it to describe itself.
-// For a process the runtime started it keeps trying until StartTimeout
-// passes or the process exits. On success the connection's reader runs,
-// and readDone closes once it is lost, with the reason in readErr.
-func (g *game) connect(ctx context.Context, proc *process) (*gameConn, chan struct{}, error) {
-	var nc net.Conn
-	var d net.Dialer
-	deadline := time.Now().Add(g.rt.cfg.StartTimeout)
-	for {
-		dctx, cancel := context.WithTimeout(ctx, time.Second)
-		c, err := d.DialContext(dctx, "unix", g.spec.Socket)
-		cancel()
-		if err == nil {
-			nc = c
-			break
-		}
-		if proc == nil || time.Now().After(deadline) {
-			return nil, nil, err
-		}
-		t := time.NewTimer(50 * time.Millisecond)
-		select {
-		case <-ctx.Done():
-			t.Stop()
-			return nil, nil, ctx.Err()
-		case <-proc.exited:
-			t.Stop()
-			return nil, nil, fmt.Errorf("the process exited: %w", proc.err)
-		case <-t.C:
-		}
-	}
-
-	conn := newGameConn(transport.NewStream(nc), g.rt.cfg.WriteTimeout)
-	readDone := make(chan struct{})
-	go func() {
-		conn.readErr = conn.readLoop(func(m protocol.Message) { g.processHostCall(conn, m) })
-		close(readDone)
-	}()
-
-	cctx, cancel := context.WithTimeout(ctx, g.rt.cfg.CallTimeout)
-	defer cancel()
-	body, err := conn.call(cctx, protocol.Target{}, contract.Describe,
-		map[string]any{"versions": []any{contract.Version}})
-	info, err := g.parseInfo(body, err)
-	if err != nil {
-		conn.close()
-		<-readDone
-		return nil, nil, err
-	}
-
+// run keeps the game's versions running until ctx ends, then closes the
+// game's rooms, telling the game, and stops its versions.
+func (g *game) run(ctx context.Context) {
 	g.mu.Lock()
-	g.conn, g.info = conn, info
+	versions := slices.Clone(g.versions)
 	g.mu.Unlock()
-	g.log.Info("game connected", "version", info.version, "state_version", info.stateVersion,
-		"tick", info.tick)
-	return conn, readDone, nil
+	for _, v := range versions {
+		v.start()
+	}
+	<-ctx.Done()
+	g.closeRooms()
+	g.stopVersions()
+}
+
+// stopVersions stops every loaded version and waits for them. No version
+// is added once the game is closing.
+func (g *game) stopVersions() {
+	g.mu.Lock()
+	versions := slices.Clone(g.versions)
+	g.mu.Unlock()
+	for _, v := range versions {
+		v.stop()
+	}
 }
 
 // parseInfo checks the game's answer to describe.
@@ -190,69 +110,13 @@ func (g *game) parseInfo(body any, err error) (gameInfo, error) {
 	switch {
 	case version != contract.Version:
 		return gameInfo{}, fmt.Errorf("describe: the game speaks contract version %d, not %d", version, contract.Version)
-	case name != g.spec.Name:
-		return gameInfo{}, fmt.Errorf("describe: the game is %q, not %q", name, g.spec.Name)
+	case name != g.name:
+		return gameInfo{}, fmt.Errorf("describe: the game is %q, not %q", name, g.name)
 	case tickMs > uint64(time.Hour/time.Millisecond):
 		return gameInfo{}, fmt.Errorf("describe: tick_ms %d is too long", tickMs)
 	}
 	info.tick = time.Duration(tickMs) * time.Millisecond
 	return info, nil
-}
-
-// serve waits until the connection is lost, the process exits or ctx ends.
-// lost reports the first two, after the game's rooms have closed and its
-// process has stopped; otherwise the game has shut down.
-func (g *game) serve(ctx context.Context, conn *gameConn, readDone chan struct{}, proc *process) (lost bool) {
-	var exited <-chan struct{}
-	if proc != nil {
-		exited = proc.exited
-	}
-	select {
-	case <-ctx.Done():
-		g.shutdown(conn, readDone, proc)
-		return false
-	case <-readDone:
-		g.log.Warn("game connection lost", "err", conn.readErr)
-	case <-exited:
-		g.log.Warn("game process exited", "err", proc.err)
-		conn.close()
-		<-readDone
-	}
-	g.lose(conn)
-	if proc != nil {
-		proc.stop(g.rt.cfg.StopTimeout)
-	}
-	return true
-}
-
-// lose closes every room of a lost connection without telling the game.
-func (g *game) lose(conn *gameConn) {
-	g.mu.Lock()
-	if g.conn == conn {
-		g.conn = nil
-	}
-	rooms := g.roomsLocked()
-	g.mu.Unlock()
-	for _, r := range rooms {
-		r.lose()
-	}
-	for _, r := range rooms {
-		<-r.done
-	}
-}
-
-// shutdown closes every room, telling the game, then drops the connection
-// and stops the process.
-func (g *game) shutdown(conn *gameConn, readDone chan struct{}, proc *process) {
-	g.closeRooms()
-	g.mu.Lock()
-	g.conn = nil
-	g.mu.Unlock()
-	conn.close()
-	<-readDone
-	if proc != nil {
-		proc.stop(g.rt.cfg.StopTimeout)
-	}
 }
 
 // closeRooms stops taking create requests and closes every room, telling
@@ -317,13 +181,24 @@ func (g *game) createRoom(e bus.Envelope, c createSpec) {
 	if !ok {
 		return
 	}
+	// The room holds the current version from here on, so the version
+	// cannot unload under it.
 	g.mu.Lock()
-	conn, mod, info := g.conn, g.module, g.info
-	g.mu.Unlock()
-	if conn == nil && mod == nil {
+	v := g.current
+	if v == nil || g.closing || (v.conn == nil && v.module == nil) {
+		g.mu.Unlock()
 		g.rt.replyError(e, protocol.ErrorBody{Code: protocol.CodeInternal, Text: "the game is not running"})
 		return
 	}
+	v.refs++
+	conn, mod, info := v.conn, v.module, v.info
+	g.mu.Unlock()
+	opened := false
+	defer func() {
+		if !opened {
+			g.release(v)
+		}
+	}()
 
 	ctx, cancel := context.WithTimeout(context.Background(), g.rt.cfg.CallTimeout)
 	defer cancel()
@@ -338,7 +213,7 @@ func (g *game) createRoom(e bus.Envelope, c createSpec) {
 	var lnk link = conn
 	var inst *instance
 	if mod != nil {
-		if inst, err = g.instantiate(mod, id); err != nil {
+		if inst, err = v.instantiate(mod, id); err != nil {
 			g.log.Error("WASM instance did not start", "room", id, "err", err)
 			g.rt.replyError(e, protocol.ErrorBody{Code: protocol.CodeInternal, Text: "the room could not open"})
 			return
@@ -365,14 +240,14 @@ func (g *game) createRoom(e bus.Envelope, c createSpec) {
 		g.rt.replyError(e, protocol.ErrorBody{Code: protocol.CodeInternal, Text: "the room could not open"})
 		return
 	}
-	r := newRoom(g, lnk, info, id, sub, c.settings)
+	r := newRoom(g, v, lnk, info, id, sub, c.settings)
 	r.creator = &creatorJoin{e: e, session: session}
 	if inst != nil {
 		r.release = inst.close
 	}
 
 	g.mu.Lock()
-	if (inst == nil && g.conn != conn) || g.closing {
+	if (inst == nil && v.conn != conn) || g.closing {
 		g.mu.Unlock()
 		sub.Close()
 		abandon(contract.ReasonShutdown)
@@ -381,23 +256,32 @@ func (g *game) createRoom(e bus.Envelope, c createSpec) {
 	}
 	g.rooms[id] = r
 	g.work.Add(1)
+	opened = true
 	g.mu.Unlock()
 	if inst != nil {
 		inst.open(r)
 	}
-	g.rt.cfg.Registry.Add(registry.Room{ID: id, Game: g.spec.Name, Version: info.version, Location: g.location()})
+	g.rt.cfg.Registry.Add(registry.Room{ID: id, Game: g.name, Version: info.version, Location: v.location()})
 	go func() {
 		defer g.work.Done()
 		r.run()
 	}()
 }
 
-// location says where the game's rooms run, for the room directory.
-func (g *game) location() string {
-	if g.spec.isWASM() {
-		return "wasm:" + g.spec.WASM
+// release drops a reference on v, held by a room or a room creation. A
+// draining version with none left unloads.
+func (g *game) release(v *version) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.releaseLocked(v)
+}
+
+func (g *game) releaseLocked(v *version) {
+	v.refs--
+	if v.draining && v.refs == 0 {
+		v.log.Info("game version drained")
+		v.cancel()
 	}
-	return "process:" + g.spec.Socket
 }
 
 // removeRoom forgets r once it has closed.
@@ -405,6 +289,7 @@ func (g *game) removeRoom(r *room) {
 	g.mu.Lock()
 	if g.rooms[r.id] == r {
 		delete(g.rooms, r.id)
+		g.releaseLocked(r.v)
 	}
 	g.mu.Unlock()
 	g.rt.cfg.Registry.Remove(r.id)

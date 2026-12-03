@@ -161,12 +161,12 @@ type Runtime struct {
 	cfg        Config
 	router     *router.Router
 	games      []*game
-	wasm       *wasmEngine // runs the WASM games; nil when there are none
 	server     bus.Subscription
 	serverDone chan struct{} // closed once serveServer has returned
 
 	mu    sync.Mutex
 	users map[string]*user // what the lobby keeps about each session
+	wasm  *wasmEngine      // runs the WASM games; nil until one loads
 }
 
 // New returns a runtime for the games in specs. Each game answers on its
@@ -200,8 +200,8 @@ func New(cfg Config, specs []Spec) (*Runtime, error) {
 			return nil, err
 		}
 		ids[s.ID], names[s.Name] = true, true
-		if s.isWASM() && rt.wasm == nil {
-			if rt.wasm, err = newWASMEngine(context.Background(), cfg.WASMCache); err != nil {
+		if s.isWASM() {
+			if _, err = rt.wasmEngine(); err != nil {
 				rt.closeGames()
 				return nil, err
 			}
@@ -231,9 +231,28 @@ func (rt *Runtime) stopServer() {
 	<-rt.serverDone
 }
 
+// wasmEngine returns the engine WASM games run on, starting it with the
+// first one.
+func (rt *Runtime) wasmEngine() (*wasmEngine, error) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.wasm == nil {
+		e, err := newWASMEngine(context.Background(), rt.cfg.WASMCache)
+		if err != nil {
+			return nil, err
+		}
+		rt.wasm = e
+	}
+	return rt.wasm, nil
+}
+
 func (rt *Runtime) closeWASM() {
-	if rt.wasm != nil {
-		rt.wasm.close()
+	rt.mu.Lock()
+	e := rt.wasm
+	rt.wasm = nil
+	rt.mu.Unlock()
+	if e != nil {
+		e.close()
 	}
 }
 

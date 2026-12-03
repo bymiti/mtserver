@@ -33,3 +33,10 @@ func (q *queue[T]) take() []T {
 	q.items = nil
 	return items
 }
+
+// len returns how many items are queued.
+func (q *queue[T]) len() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.items)
+}

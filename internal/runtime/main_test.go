@@ -68,6 +68,8 @@ type testEnv struct {
 	bus  *bus.Local
 	reg  *registry.Registry
 	stop func() // stops the runtime and waits for it; safe to repeat
+	// pending is a handover the runtime adopts before it runs.
+	pending *Handover
 }
 
 // socketDir returns a short new directory for sockets, as Unix socket paths

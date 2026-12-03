@@ -10,13 +10,16 @@ package contract
 // Version is the game contract version this build speaks.
 const Version uint64 = 1
 
-// Environment variables a game process reads.
+// Environment variables the core sets for a game.
 const (
 	// EnvGameSocket is the path of the Unix socket the game process
 	// listens on; the core connects to it.
 	EnvGameSocket = "GOPHERSERVER_GAME_SOCKET"
 	// EnvStoreSocket is the path of the core's store API socket.
 	EnvStoreSocket = "GOPHERSERVER_STORE_SOCKET"
+	// EnvGameName is the name the core is configured with for the game,
+	// set for a game process the core starts and for a WASM instance.
+	EnvGameName = "GOPHERSERVER_GAME_NAME"
 )
 
 // Events, sent by the core to a game.

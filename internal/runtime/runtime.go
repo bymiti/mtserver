@@ -31,24 +31,43 @@ const stableAfter = 10 * time.Second
 // deliverTimeout bounds one delivery to a client session.
 const deliverTimeout = 5 * time.Second
 
-// Spec says how to reach one game process.
+// Spec says how to run one game: as a game process reached on Socket, or
+// as the WASM module at WASM.
 type Spec struct {
 	// ID is the game's ID, which clients address it by. Required, ≥ 1.
 	ID uint64
 	// Name is the name the game must declare. Required.
 	Name string
-	// Socket is the path of the game's Unix socket. Required.
+	// Socket is the path of a game process's Unix socket. Either Socket or
+	// WASM is required.
 	Socket string
 	// Command, when set, is the program the runtime starts, with Args and
 	// Env added to the core's environment, to listen on Socket. When empty,
 	// the runtime attaches to a game process that is already listening.
 	Command string
 	Args    []string
-	Env     []string
+	// Env is added to a started process's environment; for a WASM game it
+	// is each instance's environment. Both also get the game's name in
+	// GOPHERSERVER_GAME_NAME.
+	Env []string
+	// WASM is the path of the game's WASM module, a WASI reactor that the
+	// runtime runs one instance of per room.
+	WASM string
 }
 
 // spawned reports whether the runtime starts the game's process itself.
 func (s Spec) spawned() bool { return s.Command != "" }
+
+// isWASM reports whether the game runs as a WASM module.
+func (s Spec) isWASM() bool { return s.WASM != "" }
+
+// StoreAPI answers store API requests in process. WASM games reach the
+// store through it, as they cannot reach the store socket.
+type StoreAPI interface {
+	// Call answers one request and returns the reply body, or a
+	// protocol.ErrorBody as the error.
+	Call(ctx context.Context, name string, body any) (any, error)
+}
 
 // Config configures a Runtime.
 type Config struct {
@@ -60,18 +79,23 @@ type Config struct {
 	Logger *slog.Logger
 	// StoreSocket is the store API socket path handed to spawned games.
 	StoreSocket string
+	// Store answers the store calls of WASM games; nil means they get
+	// an internal error.
+	Store StoreAPI
 	// SessionLive, when set, reports whether a client session is still
 	// live. A player joins a room only while its session is, so a session
 	// that ends while its join waits does not stay in the room. It must
 	// report a session as ended before SessionEnded is called for it.
 	SessionLive func(session string) bool
 
-	// CallTimeout bounds the wait for a game's answer to an event.
+	// CallTimeout bounds the wait for a game's answer to an event. A WASM
+	// instance still handling an event then is stopped, and its room is
+	// lost.
 	CallTimeout time.Duration
 	// WriteTimeout bounds each write to a game socket.
 	WriteTimeout time.Duration
 	// StartTimeout bounds how long a started process has to answer on its
-	// socket.
+	// socket, and how long a WASM instance has to start.
 	StartTimeout time.Duration
 	// RestartDelay is the first wait before a lost game is started or
 	// reached again. It doubles after each quick failure, up to
@@ -110,15 +134,17 @@ func setDefault[T comparable](v *T, def T) {
 	}
 }
 
-// Runtime hosts game processes: it starts or attaches to each one, keeps
-// it running, creates its rooms and carries events and host calls between
-// the game, its rooms and their players. A game that crashes or drops its
-// connection closes only its own rooms; the runtime starts or reaches it
-// again.
+// Runtime hosts games: it starts or attaches to each game process and
+// keeps it running, loads each WASM game's module, creates rooms and
+// carries events and host calls between the games, their rooms and their
+// players. A game process that crashes or drops its connection closes only
+// its own rooms, and the runtime starts or reaches it again; a WASM
+// instance that fails closes only its room.
 type Runtime struct {
 	cfg    Config
 	router *router.Router
 	games  []*game
+	wasm   *wasmEngine // runs the WASM games; nil when there are none
 }
 
 // New returns a runtime for the games in specs. Each game answers on its
@@ -134,8 +160,10 @@ func New(cfg Config, specs []Spec) (*Runtime, error) {
 	names := make(map[string]bool)
 	for _, s := range specs {
 		switch {
-		case s.ID == 0 || s.Name == "" || s.Socket == "":
-			err = fmt.Errorf("runtime: game %q needs an ID, a name and a socket", s.Name)
+		case s.ID == 0 || s.Name == "" || (s.Socket == "") == (s.WASM == ""):
+			err = fmt.Errorf("runtime: game %q needs an ID, a name, and a socket or a WASM module", s.Name)
+		case s.isWASM() && s.Command != "":
+			err = fmt.Errorf("runtime: game %q is a WASM module and cannot have a command", s.Name)
 		case ids[s.ID]:
 			err = fmt.Errorf("runtime: game ID %d is used twice", s.ID)
 		case names[s.Name]:
@@ -146,6 +174,12 @@ func New(cfg Config, specs []Spec) (*Runtime, error) {
 			return nil, err
 		}
 		ids[s.ID], names[s.Name] = true, true
+		if s.isWASM() && rt.wasm == nil {
+			if rt.wasm, err = newWASMEngine(context.Background()); err != nil {
+				rt.closeGames()
+				return nil, err
+			}
+		}
 		g, err := newGame(rt, s)
 		if err != nil {
 			rt.closeGames()
@@ -161,16 +195,25 @@ func (rt *Runtime) closeGames() {
 		g.sub.Close()
 		<-g.busDone
 	}
+	rt.closeWASM()
+}
+
+func (rt *Runtime) closeWASM() {
+	if rt.wasm != nil {
+		rt.wasm.close()
+	}
 }
 
 // Run keeps every game running until ctx ends. It then closes their rooms,
-// telling each game, stops the processes it started and returns.
+// telling each game, stops the processes it started, frees the WASM games
+// and returns. A Runtime runs once.
 func (rt *Runtime) Run(ctx context.Context) {
 	var wg sync.WaitGroup
 	for _, g := range rt.games {
 		wg.Go(func() { g.run(ctx) })
 	}
 	wg.Wait()
+	rt.closeWASM()
 }
 
 // SessionEnded takes the player of an ended client session out of every

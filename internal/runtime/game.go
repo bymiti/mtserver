@@ -34,7 +34,8 @@ type game struct {
 	busDone chan struct{} // closed once serveBus has returned
 
 	mu      sync.Mutex
-	conn    *gameConn // nil while the game is not connected
+	conn    *gameConn   // a game process's connection; nil while not connected
+	module  *wasmModule // a WASM game's module; nil while not loaded
 	info    gameInfo
 	rooms   map[uint64]*room
 	closing bool
@@ -58,8 +59,13 @@ func newGame(rt *Runtime, spec Spec) (*game, error) {
 	return g, nil
 }
 
-// run keeps the game connected until ctx ends, then shuts it down.
+// run keeps the game connected, or its WASM module loaded, until ctx
+// ends, then shuts it down.
 func (g *game) run(ctx context.Context) {
+	if g.spec.isWASM() {
+		g.runWASM(ctx)
+		return
+	}
 	delay := g.rt.cfg.RestartDelay
 	for {
 		var proc *process
@@ -146,7 +152,7 @@ func (g *game) connect(ctx context.Context, proc *process) (*gameConn, chan stru
 	conn := newGameConn(transport.NewStream(nc), g.rt.cfg.WriteTimeout)
 	readDone := make(chan struct{})
 	go func() {
-		conn.readErr = conn.readLoop(func(m protocol.Message) { g.hostCall(conn, m) })
+		conn.readErr = conn.readLoop(func(m protocol.Message) { g.processHostCall(conn, m) })
 		close(readDone)
 	}()
 
@@ -235,17 +241,10 @@ func (g *game) lose(conn *gameConn) {
 	}
 }
 
-// shutdown stops taking create requests, closes every room, telling the
-// game, then drops the connection and stops the process.
+// shutdown closes every room, telling the game, then drops the connection
+// and stops the process.
 func (g *game) shutdown(conn *gameConn, readDone chan struct{}, proc *process) {
-	g.stopBus()
-	g.mu.Lock()
-	rooms := g.roomsLocked()
-	g.mu.Unlock()
-	for _, r := range rooms {
-		r.requestClose(contract.ReasonShutdown)
-	}
-	g.work.Wait()
+	g.closeRooms()
 	g.mu.Lock()
 	g.conn = nil
 	g.mu.Unlock()
@@ -254,6 +253,19 @@ func (g *game) shutdown(conn *gameConn, readDone chan struct{}, proc *process) {
 	if proc != nil {
 		proc.stop(g.rt.cfg.StopTimeout)
 	}
+}
+
+// closeRooms stops taking create requests and closes every room, telling
+// the game, and returns once they have closed.
+func (g *game) closeRooms() {
+	g.stopBus()
+	g.mu.Lock()
+	rooms := g.roomsLocked()
+	g.mu.Unlock()
+	for _, r := range rooms {
+		r.requestClose(contract.ReasonShutdown)
+	}
+	g.work.Wait()
 }
 
 // stopBus stops answering at the game's address and waits for room
@@ -309,9 +321,9 @@ func (g *game) createRoom(e bus.Envelope) {
 		return
 	}
 	g.mu.Lock()
-	conn, info := g.conn, g.info
+	conn, mod, info := g.conn, g.module, g.info
 	g.mu.Unlock()
-	if conn == nil {
+	if conn == nil && mod == nil {
 		g.rt.replyError(e, protocol.ErrorBody{Code: protocol.CodeInternal, Text: "the game is not running"})
 		return
 	}
@@ -324,31 +336,54 @@ func (g *game) createRoom(e bus.Envelope) {
 		g.rt.replyError(e, protocol.ErrorBody{Code: protocol.CodeInternal, Text: "no room ID"})
 		return
 	}
-	target := roomTarget(id)
-	if _, err := conn.call(ctx, target, contract.RoomCreated, map[string]any{"options": e.Message.Body}); err != nil {
+	// A game process's rooms share its connection; a WASM room gets an
+	// instance of its own, freed when the room closes.
+	var lnk link = conn
+	var inst *instance
+	if mod != nil {
+		if inst, err = g.instantiate(mod, id); err != nil {
+			g.log.Error("WASM instance did not start", "room", id, "err", err)
+			g.rt.replyError(e, protocol.ErrorBody{Code: protocol.CodeInternal, Text: "the room could not open"})
+			return
+		}
+		lnk = inst
+	}
+	abandon := func(reason string) {
+		_, _ = lnk.call(ctx, roomTarget(id), contract.RoomClosing, map[string]any{"reason": reason})
+		if inst != nil {
+			inst.close()
+		}
+	}
+	if _, err := lnk.call(ctx, roomTarget(id), contract.RoomCreated, map[string]any{"options": e.Message.Body}); err != nil {
+		if inst != nil {
+			inst.close()
+		}
 		g.rt.replyError(e, g.errorFor(err))
 		return
 	}
 	sub, err := g.rt.cfg.Bus.Subscribe(bus.Room(id), g.rt.cfg.RoomBuffer)
 	if err != nil {
 		g.log.Error("room address", "room", id, "err", err)
-		_, _ = conn.call(ctx, target, contract.RoomClosing, map[string]any{"reason": contract.ReasonClosed})
+		abandon(contract.ReasonClosed)
 		g.rt.replyError(e, protocol.ErrorBody{Code: protocol.CodeInternal, Text: "the room could not open"})
 		return
 	}
-	r := newRoom(g, conn, info, id, sub)
+	r := newRoom(g, lnk, info, id, sub)
 
 	g.mu.Lock()
-	if g.conn != conn || g.closing {
+	if (inst == nil && g.conn != conn) || g.closing {
 		g.mu.Unlock()
 		sub.Close()
-		_, _ = conn.call(ctx, target, contract.RoomClosing, map[string]any{"reason": contract.ReasonShutdown})
+		abandon(contract.ReasonShutdown)
 		g.rt.replyError(e, protocol.ErrorBody{Code: protocol.CodeInternal, Text: "the game is not running"})
 		return
 	}
 	g.rooms[id] = r
 	g.work.Add(1)
 	g.mu.Unlock()
+	if inst != nil {
+		inst.open(r)
+	}
 	g.rt.cfg.Registry.Add(registry.Room{ID: id, Game: g.spec.Name, Version: info.version, Location: g.location()})
 	r.events.push(creatorJoin{e: e, session: session})
 	go func() {
@@ -358,7 +393,12 @@ func (g *game) createRoom(e bus.Envelope) {
 }
 
 // location says where the game's rooms run, for the room directory.
-func (g *game) location() string { return "process:" + g.spec.Socket }
+func (g *game) location() string {
+	if g.spec.isWASM() {
+		return "wasm:" + g.spec.WASM
+	}
+	return "process:" + g.spec.Socket
+}
 
 // removeRoom forgets r once it has closed.
 func (g *game) removeRoom(r *room) {
@@ -375,7 +415,7 @@ func (g *game) roomOn(conn *gameConn, id uint64) *room {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	r := g.rooms[id]
-	if r == nil || r.conn != conn {
+	if r == nil || r.link != link(conn) {
 		return nil
 	}
 	return r
@@ -405,6 +445,8 @@ func (g *game) errorFor(err error) protocol.ErrorBody {
 			return protocol.ErrorBody{Code: protocol.CodeInternal, Text: "the game failed"}
 		}
 		return eb
+	case errors.Is(err, errInstanceLost):
+		return protocol.ErrorBody{Code: protocol.CodeInternal, Text: "the game failed"}
 	case errors.Is(err, errUnsendable):
 		return protocol.ErrorBody{Code: protocol.CodeBadRequest, Text: unsendableText}
 	case errors.Is(err, errConnLost):
@@ -417,106 +459,99 @@ func (g *game) errorFor(err error) protocol.ErrorBody {
 	return protocol.ErrorBody{Code: protocol.CodeInternal, Text: "the game failed"}
 }
 
-// hostCall handles a request or message from the game, on the
-// connection's reader.
-func (g *game) hostCall(conn *gameConn, m protocol.Message) {
+// processHostCall handles a request or message from a game process, on
+// the connection's reader, and answers a request on the connection.
+func (g *game) processHostCall(conn *gameConn, m protocol.Message) {
 	var r *room
 	if m.Target.Type == protocol.TargetRoom {
 		r = g.roomOn(conn, m.Target.ID)
 	}
-	answer := func(body any, eb *protocol.ErrorBody) {
-		if m.Kind != protocol.KindRequest {
-			if eb != nil {
-				g.log.Warn("host call failed", "call", m.Name, "room", m.Target.ID, "err", eb)
-			}
-			return
-		}
-		if eb != nil {
-			_ = conn.replyError(m, *eb)
-			return
-		}
+	body, eb := g.hostCall(r, m)
+	switch {
+	case m.Kind != protocol.KindRequest:
+	case eb != nil:
+		_ = conn.replyError(m, *eb)
+	default:
 		_ = conn.reply(m, body)
 	}
-	fail := func(code protocol.Code, text string) {
-		answer(nil, &protocol.ErrorBody{Code: code, Text: text})
+}
+
+// hostCall runs host call m for room r, the open room m names, or nil when
+// it names none. It returns the answer, an error when the call failed; a
+// failed one-way call is logged.
+func (g *game) hostCall(r *room, m protocol.Message) (body any, eb *protocol.ErrorBody) {
+	defer func() {
+		if eb != nil && m.Kind != protocol.KindRequest {
+			g.log.Warn("host call failed", "call", m.Name, "room", m.Target.ID, "err", eb)
+		}
+	}()
+	fail := func(code protocol.Code, text string) *protocol.ErrorBody {
+		return &protocol.ErrorBody{Code: code, Text: text}
 	}
 
 	if m.Name == contract.Log {
 		a := contract.ReadArgs(m.Body)
 		level, text := a.Str("level"), a.Str("message")
 		if a.Err != nil {
-			fail(protocol.CodeBadRequest, a.Err.Error())
-			return
+			return nil, fail(protocol.CodeBadRequest, a.Err.Error())
 		}
 		g.gameLog(level, text, m.Target)
-		answer(nil, nil)
-		return
+		return nil, nil
 	}
 	switch m.Name {
 	case contract.Send, contract.Broadcast, contract.SetTimer, contract.CancelTimer, contract.CloseRoom:
 	default:
-		fail(protocol.CodeNotFound, "no host call "+strconv.Quote(m.Name))
-		return
+		return nil, fail(protocol.CodeNotFound, "no host call "+strconv.Quote(m.Name))
 	}
 	if r == nil {
-		fail(protocol.CodeNotFound, "no such room")
-		return
+		return nil, fail(protocol.CodeNotFound, "no such room")
 	}
 	a := contract.ReadArgs(m.Body)
 	switch m.Name {
 	case contract.Send:
 		player, name, body := a.Str("player"), a.Str("name"), a.Any("body")
 		if a.Err != nil {
-			fail(protocol.CodeBadRequest, a.Err.Error())
-			return
+			return nil, fail(protocol.CodeBadRequest, a.Err.Error())
 		}
 		if !r.send(player, name, body) {
-			fail(protocol.CodeNotFound, "the player is not in the room")
-			return
+			return nil, fail(protocol.CodeNotFound, "the player is not in the room")
 		}
-		answer(nil, nil)
 	case contract.Broadcast:
 		name, body, except := a.Str("name"), a.Any("body"), a.Strings("except")
 		if a.Err != nil {
-			fail(protocol.CodeBadRequest, a.Err.Error())
-			return
+			return nil, fail(protocol.CodeBadRequest, a.Err.Error())
 		}
 		r.broadcast(name, body, except)
-		answer(nil, nil)
 	case contract.SetTimer:
 		name, delay := a.Str("name"), a.Uint("delay_ms")
 		if a.Err == nil && delay > uint64(24*time.Hour/time.Millisecond) {
 			a.Err = errors.New(`"delay_ms" is longer than a day`)
 		}
 		if a.Err != nil {
-			fail(protocol.CodeBadRequest, a.Err.Error())
-			return
+			return nil, fail(protocol.CodeBadRequest, a.Err.Error())
 		}
 		id, ok := r.setTimer(name, time.Duration(delay)*time.Millisecond)
 		if !ok {
-			fail(protocol.CodeNotFound, "the room is closing")
-			return
+			return nil, fail(protocol.CodeNotFound, "the room is closing")
 		}
-		answer(map[string]any{"timer": id}, nil)
+		return map[string]any{"timer": id}, nil
 	case contract.CancelTimer:
 		id := a.Uint("timer")
 		if a.Err != nil {
-			fail(protocol.CodeBadRequest, a.Err.Error())
-			return
+			return nil, fail(protocol.CodeBadRequest, a.Err.Error())
 		}
-		answer(map[string]any{"cancelled": r.cancelTimer(id)}, nil)
+		return map[string]any{"cancelled": r.cancelTimer(id)}, nil
 	case contract.CloseRoom:
 		reason, _ := a.OptStr("reason")
 		if a.Err != nil {
-			fail(protocol.CodeBadRequest, a.Err.Error())
-			return
+			return nil, fail(protocol.CodeBadRequest, a.Err.Error())
 		}
 		if reason == "" {
 			reason = contract.ReasonClosed
 		}
 		r.requestClose(reason)
-		answer(nil, nil)
 	}
+	return nil, nil
 }
 
 // gameLog writes a log line from the game.

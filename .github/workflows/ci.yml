@@ -43,6 +43,8 @@ jobs:
         run: go build ./...
       - name: Vet
         run: go vet ./...
+      - name: Vet WASM builds
+        run: GOOS=wasip1 GOARCH=wasm go vet ./sdk/... ./examples/... ./internal/runtime/testdata/probewasm
       - name: Lint
         uses: golangci/golangci-lint-action@v9
         with:

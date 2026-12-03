@@ -68,12 +68,9 @@ func (c *gameConn) write(m protocol.Message, register func(id uint64)) error {
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
 	m.ID = c.lastID + 1
-	payload, err := m.Marshal()
+	payload, err := encodeForGame(m)
 	if err != nil {
-		return fmt.Errorf("%w: %w", errUnsendable, err)
-	}
-	if len(payload) > gameMaxFrame {
-		return fmt.Errorf("%w: %d bytes, over the %d the connection carries", errUnsendable, len(payload), gameMaxFrame)
+		return err
 	}
 	c.lastID = m.ID
 	if register != nil {

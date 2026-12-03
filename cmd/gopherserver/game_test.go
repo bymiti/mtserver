@@ -83,6 +83,29 @@ func processesOf(t *testing.T, args ...string) []int {
 	return pids
 }
 
+// deleteMatchesAtEnd returns a list for the IDs of the matches a test
+// stores, which are deleted from pgURL when the test ends.
+func deleteMatchesAtEnd(t *testing.T, pgURL string) *[]uint64 {
+	t.Helper()
+	var matches []uint64
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		pool, err := store.OpenPostgres(ctx, pgURL)
+		if err != nil {
+			t.Errorf("cleanup: %v", err)
+			return
+		}
+		defer pool.Close()
+		for _, id := range matches {
+			if _, err := pool.Exec(ctx, "DELETE FROM match_results WHERE id = $1", int64(id)); err != nil {
+				t.Errorf("cleanup: %v", err)
+			}
+		}
+	})
+	return &matches
+}
+
 // ticTacToePlayer is a client in a tic-tac-toe match.
 type ticTacToePlayer struct {
 	t *testing.T
@@ -220,6 +243,63 @@ func expectOver(t *testing.T, room protocol.Target, winner, how string, players 
 	return id
 }
 
+// playStoredMatch plays a full match of game between ada at X and bob at
+// O, X taking the middle column, with a move out of turn and a move to a
+// taken cell refused on the way. It checks that the result is stored under
+// gameName, reading it through the store socket, and returns its ID.
+func playStoredMatch(t *testing.T, game uint64, gameName, storeSocket string, ada, bob *ticTacToePlayer) uint64 {
+	t.Helper()
+	room := startMatch(t, game, ada, bob)
+	play(t, room, ada, bob, 4, 0)
+	if m := ada.move(room, 1); m.Kind != protocol.KindReply {
+		t.Fatalf("move: %v", m.Body)
+	}
+	for _, p := range []*ticTacToePlayer{ada, bob} {
+		p.expect(room, "moved")
+	}
+	wrongTurn := ada.move(room, 2)
+	if e, err := protocol.ParseError(wrongTurn); err != nil || e.Code != protocol.CodeForbidden {
+		t.Fatalf("a move out of turn got %s %v", wrongTurn.Kind, wrongTurn.Body)
+	}
+	taken := bob.move(room, 4)
+	if e, err := protocol.ParseError(taken); err != nil || e.Code != protocol.CodeBadRequest {
+		t.Fatalf("a move to a taken cell got %s %v", taken.Kind, taken.Body)
+	}
+	// Board so far: X at 4 and 1, O at 0; O to move.
+	if m := bob.move(room, 2); m.Kind != protocol.KindReply {
+		t.Fatalf("move: %v", m.Body)
+	}
+	for _, p := range []*ticTacToePlayer{ada, bob} {
+		p.expect(room, "moved")
+	}
+	if m := ada.move(room, 7); m.Kind != protocol.KindReply {
+		t.Fatalf("move: %v", m.Body)
+	}
+	for _, p := range []*ticTacToePlayer{ada, bob} {
+		p.expect(room, "moved")
+	}
+	matchID := expectOver(t, room, ada.id(), "line", ada, bob)
+
+	// The result is in the store.
+	sc, err := storeapi.Dial(testContext(t), storeSocket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sc.Close() }()
+	got, err := sc.Call(testContext(t), storeapi.CallGetMatch, map[string]any{"id": matchID})
+	if err != nil {
+		t.Fatalf("match.get: %v", err)
+	}
+	stored := got.(map[string]any)
+	wantResult := map[string]any{"winner": ada.id(), "how": "line", "board": "OXO-X--X-"}
+	if stored["game"] != gameName || stored["room"] != room.ID ||
+		!reflect.DeepEqual(stored["players"], []any{ada.id(), bob.id()}) ||
+		!reflect.DeepEqual(stored["result"], wantResult) {
+		t.Fatalf("stored match %v, want result %v", stored, wantResult)
+	}
+	return matchID
+}
+
 // TestTicTacToeEndToEnd runs the server with three tic-tac-toe games: two
 // started by the server as separate processes under different names, and
 // one the test serves itself. Two clients play a full match through the
@@ -253,22 +333,7 @@ func TestTicTacToeEndToEnd(t *testing.T) {
 	storeSock := filepath.Join(dir, "store.sock")
 	sideSock := filepath.Join(dir, "side.sock")
 
-	var matches []uint64
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		pool, err := store.OpenPostgres(ctx, pgURL)
-		if err != nil {
-			t.Errorf("cleanup: %v", err)
-			return
-		}
-		defer pool.Close()
-		for _, id := range matches {
-			if _, err := pool.Exec(ctx, "DELETE FROM match_results WHERE id = $1", int64(id)); err != nil {
-				t.Errorf("cleanup: %v", err)
-			}
-		}
-	})
+	matches := deleteMatchesAtEnd(t, pgURL)
 
 	// The attached game, served by the test as its own process would.
 	sideLn, err := unixsock.Listen(t.Context(), sideSock)
@@ -324,56 +389,8 @@ func TestTicTacToeEndToEnd(t *testing.T) {
 	ws := testclient.WebSocket("ws://" + addrs.ws + "/")
 	ada, bob := connectPlayer(t, tcp), connectPlayer(t, ws)
 
-	// A full match on the started game: X takes the top row.
-	room := startMatch(t, spawnedGame, ada, bob)
-	play(t, room, ada, bob, 4, 0)
-	if m := ada.move(room, 1); m.Kind != protocol.KindReply {
-		t.Fatalf("move: %v", m.Body)
-	}
-	for _, p := range []*ticTacToePlayer{ada, bob} {
-		p.expect(room, "moved")
-	}
-	wrongTurn := ada.move(room, 2)
-	if e, err := protocol.ParseError(wrongTurn); err != nil || e.Code != protocol.CodeForbidden {
-		t.Fatalf("a move out of turn got %s %v", wrongTurn.Kind, wrongTurn.Body)
-	}
-	taken := bob.move(room, 4)
-	if e, err := protocol.ParseError(taken); err != nil || e.Code != protocol.CodeBadRequest {
-		t.Fatalf("a move to a taken cell got %s %v", taken.Kind, taken.Body)
-	}
-	// Board so far: X at 4 and 1, O at 0; O to move.
-	if m := bob.move(room, 2); m.Kind != protocol.KindReply {
-		t.Fatalf("move: %v", m.Body)
-	}
-	for _, p := range []*ticTacToePlayer{ada, bob} {
-		p.expect(room, "moved")
-	}
-	if m := ada.move(room, 7); m.Kind != protocol.KindReply {
-		t.Fatalf("move: %v", m.Body)
-	}
-	for _, p := range []*ticTacToePlayer{ada, bob} {
-		p.expect(room, "moved")
-	}
-	matchID := expectOver(t, room, ada.id(), "line", ada, bob)
-	matches = append(matches, matchID)
-
-	// The result is in the store.
-	sc, err := storeapi.Dial(testContext(t), addrs.storeSocket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = sc.Close() }()
-	got, err := sc.Call(testContext(t), storeapi.CallGetMatch, map[string]any{"id": matchID})
-	if err != nil {
-		t.Fatalf("match.get: %v", err)
-	}
-	stored := got.(map[string]any)
-	wantResult := map[string]any{"winner": ada.id(), "how": "line", "board": "OXO-X--X-"}
-	if stored["game"] != "tictactoe" || stored["room"] != room.ID ||
-		!reflect.DeepEqual(stored["players"], []any{ada.id(), bob.id()}) ||
-		!reflect.DeepEqual(stored["result"], wantResult) {
-		t.Fatalf("stored match %v, want result %v", stored, wantResult)
-	}
+	// A full match on the started game, stored.
+	*matches = append(*matches, playStoredMatch(t, spawnedGame, "tictactoe", addrs.storeSocket, ada, bob))
 
 	// One match under way on each game.
 	cy, dan := connectPlayer(t, tcp), connectPlayer(t, ws)
@@ -419,7 +436,7 @@ func TestTicTacToeEndToEnd(t *testing.T) {
 		for _, p := range []*ticTacToePlayer{m.x, m.o} {
 			p.expect(m.room, "moved")
 		}
-		matches = append(matches, expectOver(t, m.room, m.x.id(), "line", m.x, m.o))
+		*matches = append(*matches, expectOver(t, m.room, m.x.id(), "line", m.x, m.o))
 	}
 	if got := processesOf(t, secondArgs...); !reflect.DeepEqual(got, secondPIDs) {
 		t.Fatalf("second game processes %v after the kill, want %v", got, secondPIDs)
@@ -437,7 +454,7 @@ func TestTicTacToeEndToEnd(t *testing.T) {
 	if err := dan.c.Bye(testContext(t)); err != nil {
 		t.Fatalf("bye: %v", err)
 	}
-	matches = append(matches, expectOver(t, again, cy.id(), "forfeit", cy))
+	*matches = append(*matches, expectOver(t, again, cy.id(), "forfeit", cy))
 
 	cancel()
 	select {

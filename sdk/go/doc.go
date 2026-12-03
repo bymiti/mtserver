@@ -12,4 +12,13 @@
 //			log.Fatal(err)
 //		}
 //	}
+//
+// The same game builds as a WASM module, a WASI reactor that the server
+// runs one instance of per room, with GOOS=wasip1 GOARCH=wasm go build
+// -buildmode=c-shared. Its main does not run; Register, in WASM builds
+// only, hands the game to the SDK from an init function:
+//
+//	func init() { sdk.Register(myGame{}) }
+//
+//	func main() {}
 package sdk

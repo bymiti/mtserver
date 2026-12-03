@@ -4,10 +4,11 @@
 > protocol ([protocol.md](protocol.md)), and in the core process the gateway
 > over TCP and WebSocket with session resume, the in-process message bus, the
 > router, the room registry with the room directory in Redis, the store API
-> on Postgres served over a Unix socket, and the game-process runtime with
-> the game contract ([game-contract.md](game-contract.md)), the Go SDK and a
-> tic-tac-toe example. UDP, the WASM runtime and game and core updates are
-> not built yet, and nothing feeds presence yet.
+> on Postgres served over a Unix socket, and the game contract
+> ([game-contract.md](game-contract.md)) with both runtimes, game processes
+> and WASM modules on wazero, the Go SDK and a tic-tac-toe example that
+> builds as either. UDP and game and core updates are not built yet, and
+> nothing feeds presence yet.
 
 gopherserver is a multiplayer game server written in Go. Games plug in and out
 at runtime, written in any language, and the server is updated without
@@ -83,14 +84,16 @@ share one contract:
   created or closing.
 - **Host calls out:** send, broadcast, set timer, log, close room.
 - **Store:** a game reads and writes its data through the store API; a game
-  process reaches it on its own socket, apart from the game's connection.
+  process reaches it on its own socket, apart from the game's connection,
+  and a WASM module through its own host import, apart from host calls.
 - **Encoding:** messages use gopherserver's own binary encoding
   ([protocol.md](protocol.md)), so an SDK for any language is a thin layer
   over it.
 
 [game-contract.md](game-contract.md) specifies the contract, how clients
-create and join rooms, and how the core runs game processes. A game declares
-its name, version and state version, and whether it wants ticks.
+create and join rooms, and how the core runs game processes and WASM
+modules. A game declares its name, version and state version, and whether
+it wants ticks.
 
 ### Runtimes
 
@@ -98,7 +101,7 @@ its name, version and state version, and whether it wants ticks.
 |---|---|---|
 | Runs as | Its own OS process, listening on its own Unix socket, which the core connects to | A sandboxed instance inside the core, run by [wazero](https://wazero.io) (pure Go, no cgo) |
 | Rooms | Many rooms per process | One instance per room |
-| Language | Any | Any language that compiles to WASM (TinyGo, Rust, AssemblyScript, ...) |
+| Language | Any | Any language that compiles to a WASI preview 1 reactor module (Go, TinyGo, Rust, ...) |
 | Best for | Heavy games, languages without WASM support, native libraries | Small games, fast start, strong sandboxing |
 | Crash effect | Only that game's rooms; the core starts or reaches the game again | Only that room |
 
@@ -125,8 +128,9 @@ later.
 
 ### Store API
 
-Games reach the store over a Unix socket, set by
-`GOPHERSERVER_STORE_SOCKET`. The socket carries the protocol's frames and
+Game processes reach the store over a Unix socket, set by
+`GOPHERSERVER_STORE_SOCKET`; WASM games send the same requests through the
+core, which answers them in process. The socket carries the protocol's frames and
 request, reply and error messages ([protocol.md](protocol.md)) with no
 handshake. Each request is answered once its store call has returned, so the
 reply to a write means Postgres has committed it. Values are any value of the

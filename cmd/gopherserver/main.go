@@ -102,12 +102,13 @@ func run(ctx context.Context, getenv func(string) string, logger *slog.Logger, r
 		SessionEnded:     func(id string) { rt.SessionEnded(id) },
 	})
 	reg := registry.New(store.NewRoomDirectory(rdb, ""), 0, logger)
+	storeAPI := storeapi.NewServer(store.New(pg), logger)
 	if err == nil {
 		// The runtime comes last: it starts answering at the games' addresses,
 		// which only serve stops.
 		rt, err = runtime.New(runtime.Config{
 			Bus: b, Registry: reg, Logger: logger, StoreSocket: cfg.storeSocket,
-			SessionLive: gw.SessionLive,
+			Store: storeAPI, SessionLive: gw.SessionLive,
 		}, cfg.games)
 	}
 	if err != nil {
@@ -118,13 +119,13 @@ func run(ctx context.Context, getenv func(string) string, logger *slog.Logger, r
 		}
 		return err
 	}
-	return serve(ctx, logger, gw, rt, reg, store.New(pg), tcp, ws, storeLn, ready)
+	return serve(ctx, logger, gw, rt, reg, storeAPI, tcp, ws, storeLn, ready)
 }
 
 // serve runs the started parts until ctx is done or the store API fails,
 // then stops them in order.
 func serve(ctx context.Context, logger *slog.Logger, gw *gateway.Server, rt *runtime.Runtime,
-	reg *registry.Registry, st *store.Store, tcp, ws, storeLn net.Listener, ready func(listening),
+	reg *registry.Registry, storeAPI *storeapi.Server, tcp, ws, storeLn net.Listener, ready func(listening),
 ) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -137,9 +138,8 @@ func serve(ctx context.Context, logger *slog.Logger, gw *gateway.Server, rt *run
 	storeDone := make(chan error, 1)
 	if storeLn != nil {
 		l.storeSocket = storeLn.Addr().String()
-		srv := storeapi.NewServer(st, logger)
 		go func() {
-			err := srv.Serve(storeCtx, storeLn)
+			err := storeAPI.Serve(storeCtx, storeLn)
 			if err != nil {
 				cancel() // stop the rest too
 			}

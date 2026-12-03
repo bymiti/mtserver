@@ -5,7 +5,9 @@ host calls; the Go SDK in `sdk/go` wraps both, and an SDK for another
 language is a thin layer over the messages below.
 
 A game runs as a **game process**: its own OS process, written in any
-language, that hosts many rooms.
+language, that hosts many rooms; or as a **WASM module**, which the core
+runs one instance of per room ([WASM modules](#wasm-modules)). Both carry
+the same messages.
 
 ## Connection
 
@@ -116,22 +118,63 @@ Every other request or message a member sends to a room reaches the game as
 `forbidden`; a room that does not exist gets `not_found`.
 
 A room closes when the game sends `room.close`, when its last player leaves,
-when the core stops, or when its game process is lost. Each player still in
-it then gets the message `room.closed` from the room with body `{reason}`:
-the game's reason, `empty`, `shutdown` or `game_lost`. The core sends the
-game `room.closing` first, except when the game is lost.
+when the core stops, or when its game process is lost or its WASM instance
+fails. Each player still in it then gets the message `room.closed` from the
+room with body `{reason}`: the game's reason, `empty`, `shutdown` or
+`game_lost`. The core sends the game `room.closing` first, except when the
+game is lost.
+
+## WASM modules
+
+A WASM game is a WASI preview 1 reactor module. The core compiles it once,
+asks a first instance to describe the game, and then starts one instance
+per room, from `room.created` until the room closes. The Go SDK builds one
+with `GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared`.
+
+The module exports `_initialize()`, which the core calls once when an
+instance starts, and `gopher_event(size i32)`, which handles one event, or
+the describe request, of `size` bytes. It imports from module `gopher`:
+
+| Import | Signature | |
+|---|---|---|
+| `recv` | `(ptr i32)` | Copies the message waiting for the module to `ptr`: the event being handled, or the answer to the module's last request |
+| `send` | `(ptr i32, size i32) → i32` | Takes one message of `size` bytes at `ptr`: the answer to the event, or a host call. Returns the size of the host call's answer, waiting for `recv`, or 0 when there is none |
+| `store` | `(ptr i32, size i32) → i32` | Takes one store API request ([architecture.md](architecture.md#store-api)) and returns the size of its answer, waiting for `recv` |
+
+- The messages are those of a game connection, in the same encoding, with
+  the same frame limit, each side numbering what it sends from 1.
+- During an event the module reads it with `recv`, makes host and store
+  calls, which are answered at once, and answers a request by sending its
+  reply or error before `gopher_event` returns. Host and store calls work
+  only during an event.
+- A store request that names a game must name this one: a WASM game reaches
+  only its own namespace.
+- An instance has WASI's clocks and random source, writes to the core's
+  standard output and error, and has no files or network. Its memory is
+  capped at 256 MiB.
+- **Failure.** An instance that traps, exits, breaks these rules, or is
+  still handling an event when the core's call timeout (10 s) passes is
+  stopped. Its room closes with `game_lost`, without `room.closing`, and a
+  client waiting on the event gets `internal`. The game's other rooms run
+  on, and new rooms start new instances.
 
 ## Running games
 
 `GOPHERSERVER_GAMES` lists the games, comma-separated, each as
-`id:name:spawn:command` or `id:name:attach:socket`. Games need
-`GOPHERSERVER_STORE_SOCKET`.
+`id:name:spawn:command`, `id:name:attach:socket` or `id:name:wasm:path`.
+Game processes need `GOPHERSERVER_STORE_SOCKET`.
 
 - **spawn** starts `command` with `GOPHERSERVER_GAME_SOCKET` set to
-  `game-<id>.sock` beside the store socket, and `GOPHERSERVER_STORE_SOCKET`.
-  The core stops the process with SIGTERM when it stops.
+  `game-<id>.sock` beside the store socket, `GOPHERSERVER_STORE_SOCKET`,
+  and `GOPHERSERVER_GAME_NAME` set to `name`. The core stops the process
+  with SIGTERM when it stops.
 - **attach** connects to a game process already listening at `socket`.
   The core leaves it running when it stops.
+- **wasm** runs the WASM module at `path`, with `GOPHERSERVER_GAME_NAME`
+  set to `name` in each instance's environment. A module that does not
+  load is tried again with the waits below; until it loads, `room.create`
+  gets `internal`. When the core stops, it closes the module's rooms,
+  telling the game.
 
 The core keeps each game reachable. When a game's process exits or its
 connection drops, only that game's rooms close, with `game_lost`; the core

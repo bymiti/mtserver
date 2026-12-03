@@ -38,7 +38,8 @@ type config struct {
 	// storeSocket is the path of the Unix socket that serves the store API
 	// to games; empty means the store API is not served.
 	storeSocket string
-	// games lists the game processes the core runs or attaches to.
+	// games lists the games the core runs: game processes it starts or
+	// attaches to, and WASM modules.
 	games []runtime.Spec
 }
 
@@ -82,13 +83,12 @@ func loadConfig(getenv func(string) string) (config, error) {
 
 // parseGames reads the game list: comma-separated entries of the form
 // id:name:spawn:command, which starts command and listens for it at
-// game-<id>.sock beside the store socket, or id:name:attach:socket, which
-// connects to a game process already listening at socket. Games need the
-// store socket, through which they save their data.
+// game-<id>.sock beside the store socket, id:name:attach:socket, which
+// connects to a game process already listening at socket, or
+// id:name:wasm:path, which runs the WASM module at path. Game processes
+// need the store socket, through which they save their data; WASM games
+// reach the store through the core.
 func parseGames(v, storeSocket string) ([]runtime.Spec, error) {
-	if storeSocket == "" {
-		return nil, fmt.Errorf("%s needs %s, for the games to reach the store", envGames, envStoreSocket)
-	}
 	var specs []runtime.Spec
 	for entry := range strings.SplitSeq(v, ",") {
 		entry = strings.TrimSpace(entry)
@@ -97,21 +97,26 @@ func parseGames(v, storeSocket string) ([]runtime.Spec, error) {
 		}
 		parts := strings.SplitN(entry, ":", 4)
 		if len(parts) != 4 || parts[1] == "" || parts[3] == "" {
-			return nil, fmt.Errorf("%s: %q is not id:name:spawn:command or id:name:attach:socket", envGames, entry)
+			return nil, fmt.Errorf("%s: %q is not id:name:spawn:command, id:name:attach:socket or id:name:wasm:path", envGames, entry)
 		}
 		id, err := strconv.ParseUint(parts[0], 10, 64)
 		if err != nil || id == 0 {
 			return nil, fmt.Errorf("%s: %q needs a game ID of at least 1", envGames, entry)
 		}
 		spec := runtime.Spec{ID: id, Name: parts[1]}
+		if (parts[2] == "spawn" || parts[2] == "attach") && storeSocket == "" {
+			return nil, fmt.Errorf("%s: %q needs %s, for the game to reach the store", envGames, entry, envStoreSocket)
+		}
 		switch parts[2] {
 		case "spawn":
 			spec.Command = parts[3]
 			spec.Socket = filepath.Join(filepath.Dir(storeSocket), "game-"+parts[0]+".sock")
 		case "attach":
 			spec.Socket = parts[3]
+		case "wasm":
+			spec.WASM = parts[3]
 		default:
-			return nil, fmt.Errorf("%s: %q: the mode is %q, not spawn or attach", envGames, entry, parts[2])
+			return nil, fmt.Errorf("%s: %q: the mode is %q, not spawn, attach or wasm", envGames, entry, parts[2])
 		}
 		specs = append(specs, spec)
 	}

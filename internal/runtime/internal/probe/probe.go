@@ -1,0 +1,133 @@
+// Package probe is a small real game for the runtime's tests. Its rooms
+// exercise every event and host call, the store and the ways a game can
+// fail, on request. It runs as a game process, from the test binary, and
+// as a WASM module, from testdata/probewasm.
+package probe
+
+import (
+	"log/slog"
+	"os"
+	"runtime"
+	"time"
+
+	sdk "github.com/goforgames/gopherserver/sdk/go"
+)
+
+// Environment the probe reads its settings from.
+const (
+	EnvName = "GOPHERSERVER_TEST_GAME"         // the game's name
+	EnvTick = "GOPHERSERVER_TEST_GAME_TICK_MS" // its tick, in milliseconds
+)
+
+// SlowCreate is how long the probe game takes to accept a room created
+// with the options "slow".
+const SlowCreate = 500 * time.Millisecond
+
+// Game is a small real game whose rooms exercise every event and host
+// call on request.
+type Game struct {
+	Name string
+	Tick time.Duration
+}
+
+// Info implements sdk.Game.
+func (g *Game) Info() sdk.Info {
+	return sdk.Info{Name: g.Name, Version: "0.1.0", StateVersion: 3, Tick: g.Tick}
+}
+
+// NewRoom implements sdk.Game.
+func (g *Game) NewRoom(r *sdk.Room, options any) (sdk.RoomHandler, error) {
+	switch options {
+	case "refuse":
+		return nil, sdk.Errorf(sdk.CodeForbidden, "refused")
+	case "slow":
+		time.Sleep(SlowCreate)
+	}
+	return &room{r: r}, nil
+}
+
+type room struct {
+	r       *sdk.Room
+	players []string
+}
+
+func (p *room) Join(player string) (any, error) {
+	if len(p.players) == 2 {
+		return nil, sdk.Errorf(sdk.CodeForbidden, "the room is full")
+	}
+	p.players = append(p.players, player)
+	_ = p.r.Send(player, "welcome", nil)
+	return map[string]any{"seat": uint64(len(p.players))}, nil
+}
+
+func (p *room) Leave(player string) {
+	for i, q := range p.players {
+		if q == player {
+			p.players = append(p.players[:i], p.players[i+1:]...)
+			break
+		}
+	}
+	_ = p.r.Broadcast("left", player)
+}
+
+func (p *room) Message(player, name string, body any) (any, error) {
+	args, _ := body.(map[string]any)
+	switch name {
+	case "echo":
+		return body, nil
+	case "fail":
+		return nil, sdk.Errorf(sdk.CodeBadRequest, "failed on purpose")
+	case "pid":
+		return uint64(os.Getpid()), nil
+	case "sleep":
+		ms, _ := args["ms"].(uint64)
+		time.Sleep(time.Duration(ms) * time.Millisecond)
+		return nil, nil
+	case "timer":
+		ms, _ := args["ms"].(uint64)
+		id, err := p.r.SetTimer("t", time.Duration(ms)*time.Millisecond)
+		return map[string]any{"timer": id}, err
+	case "cancel":
+		id, _ := args["timer"].(uint64)
+		ok, err := p.r.CancelTimer(id)
+		return ok, err
+	case "send":
+		to, _ := args["to"].(string)
+		return nil, p.r.Send(to, "note", args["text"])
+	case "close":
+		return nil, p.r.Close("asked")
+	case "log":
+		return nil, p.r.Log(slog.LevelInfo, "hello from the room")
+	case "say":
+		return nil, p.r.Broadcast("said", map[string]any{"player": player, "body": body}, player)
+	case "put":
+		key, _ := args["key"].(string)
+		return nil, p.r.Store().Put(p.r.Context(), key, args["value"])
+	case "get":
+		key, _ := args["key"].(string)
+		return p.r.Store().Get(p.r.Context(), key)
+	case "panic":
+		panic("the probe panics on request")
+	case "spin":
+		for {
+			runtime.Gosched()
+		}
+	case "exit":
+		os.Exit(3)
+	}
+	return nil, sdk.Errorf(sdk.CodeNotFound, "unknown %q", name)
+}
+
+func (p *room) Tick(n uint64, messages []sdk.PlayerMessage) {
+	names := make([]any, len(messages))
+	for i, m := range messages {
+		names[i] = m.Player + ":" + m.Name
+	}
+	_ = p.r.Broadcast("ticked", map[string]any{"tick": n, "messages": names})
+}
+
+func (p *room) Timer(id uint64, name string) {
+	_ = p.r.Broadcast("fired", map[string]any{"timer": id, "name": name})
+}
+
+func (p *room) Closing(string) {}

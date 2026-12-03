@@ -111,7 +111,7 @@ func TestLoadConfigGames(t *testing.T) {
 		envPostgresURL: "postgres://pg",
 		envRedisURL:    "redis://rd",
 		envStoreSocket: "/run/gs/store.sock",
-		envGames:       "1:tictactoe:spawn:/opt/games/tictactoe, 2:chess:attach:/run/chess.sock,",
+		envGames:       "1:tictactoe:spawn:/opt/games/tictactoe, 2:chess:attach:/run/chess.sock,3:go:wasm:/opt/games/go.wasm",
 	}))
 	if err != nil {
 		t.Fatal(err)
@@ -119,8 +119,25 @@ func TestLoadConfigGames(t *testing.T) {
 	want := []runtime.Spec{
 		{ID: 1, Name: "tictactoe", Command: "/opt/games/tictactoe", Socket: "/run/gs/game-1.sock"},
 		{ID: 2, Name: "chess", Socket: "/run/chess.sock"},
+		{ID: 3, Name: "go", WASM: "/opt/games/go.wasm"},
 	}
 	if !reflect.DeepEqual(cfg.games, want) {
+		t.Fatalf("games = %+v, want %+v", cfg.games, want)
+	}
+}
+
+// TestLoadConfigWASMGamesNeedNoStoreSocket loads WASM games without a store
+// socket: they reach the store through the core.
+func TestLoadConfigWASMGamesNeedNoStoreSocket(t *testing.T) {
+	cfg, err := loadConfig(envMap(map[string]string{
+		envPostgresURL: "postgres://pg",
+		envRedisURL:    "redis://rd",
+		envGames:       "4:go:wasm:/opt/games/go.wasm",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []runtime.Spec{{ID: 4, Name: "go", WASM: "/opt/games/go.wasm"}}; !reflect.DeepEqual(cfg.games, want) {
 		t.Fatalf("games = %+v, want %+v", cfg.games, want)
 	}
 }
@@ -128,6 +145,8 @@ func TestLoadConfigGames(t *testing.T) {
 func TestLoadConfigRejectsBadGames(t *testing.T) {
 	for _, tc := range []struct{ games, storeSocket string }{
 		{"1:tictactoe:spawn:/bin/game", ""},
+		{"1:tictactoe:attach:/run/t.sock", ""},
+		{"1:tictactoe:wasm:", "/s.sock"},
 		{"0:tictactoe:spawn:/bin/game", "/s.sock"},
 		{"x:tictactoe:spawn:/bin/game", "/s.sock"},
 		{"1::spawn:/bin/game", "/s.sock"},

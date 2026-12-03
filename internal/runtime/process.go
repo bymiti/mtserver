@@ -18,12 +18,12 @@ type process struct {
 	err    error         // Wait's result, set before exited is closed
 }
 
-// startProcess starts spec's command with the game and store socket paths
-// in its environment. Its output goes to the core's.
+// startProcess starts spec's command with the game's name and the game and
+// store socket paths in its environment. Its output goes to the core's.
 func startProcess(spec Spec, storeSocket string) (*process, error) {
 	cmd := exec.CommandContext(context.Background(), spec.Command, spec.Args...) // stopped by stop, by signal
 	cmd.Env = append(os.Environ(), spec.Env...)
-	cmd.Env = append(cmd.Env, contract.EnvGameSocket+"="+spec.Socket)
+	cmd.Env = append(cmd.Env, contract.EnvGameSocket+"="+spec.Socket, contract.EnvGameName+"="+spec.Name)
 	if storeSocket != "" {
 		cmd.Env = append(cmd.Env, contract.EnvStoreSocket+"="+storeSocket)
 	}

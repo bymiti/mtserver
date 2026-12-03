@@ -19,13 +19,15 @@ import (
 	"github.com/goforgames/gopherserver/internal/contract"
 	"github.com/goforgames/gopherserver/internal/protocol"
 	"github.com/goforgames/gopherserver/internal/registry"
+	"github.com/goforgames/gopherserver/internal/runtime/internal/probe"
 	sdk "github.com/goforgames/gopherserver/sdk/go"
 )
 
-// Environment of a test binary started as a game process.
+// Environment of a test binary started as a game process, and of the
+// probe's WASM instances.
 const (
-	envTestGame = "GOPHERSERVER_TEST_GAME"         // the game's name
-	envTestTick = "GOPHERSERVER_TEST_GAME_TICK_MS" // its tick, in milliseconds
+	envTestGame = probe.EnvName // the game's name
+	envTestTick = probe.EnvTick // its tick, in milliseconds
 )
 
 // TestMain runs the test game instead of the tests when the binary is
@@ -33,111 +35,14 @@ const (
 func TestMain(m *testing.M) {
 	if name := os.Getenv(envTestGame); name != "" {
 		tick, _ := strconv.Atoi(os.Getenv(envTestTick))
-		if err := sdk.Run(&probeGame{name: name, tick: time.Duration(tick) * time.Millisecond}); err != nil {
+		if err := sdk.Run(&probe.Game{Name: name, Tick: time.Duration(tick) * time.Millisecond}); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
 		os.Exit(0)
 	}
-	goleak.VerifyTestMain(m)
+	goleak.VerifyTestMain(m, goleak.Cleanup(func(int) { removeProbeWASM() }))
 }
-
-// slowCreate is how long the probe game takes to accept a room created
-// with the options "slow".
-const slowCreate = 500 * time.Millisecond
-
-// probeGame is a small real game whose rooms exercise every event and host
-// call on request.
-type probeGame struct {
-	name string
-	tick time.Duration
-}
-
-func (g *probeGame) Info() sdk.Info {
-	return sdk.Info{Name: g.name, Version: "0.1.0", StateVersion: 3, Tick: g.tick}
-}
-
-func (g *probeGame) NewRoom(r *sdk.Room, options any) (sdk.RoomHandler, error) {
-	switch options {
-	case "refuse":
-		return nil, sdk.Errorf(sdk.CodeForbidden, "refused")
-	case "slow":
-		time.Sleep(slowCreate)
-	}
-	return &probeRoom{r: r}, nil
-}
-
-type probeRoom struct {
-	r       *sdk.Room
-	players []string
-}
-
-func (p *probeRoom) Join(player string) (any, error) {
-	if len(p.players) == 2 {
-		return nil, sdk.Errorf(sdk.CodeForbidden, "the room is full")
-	}
-	p.players = append(p.players, player)
-	_ = p.r.Send(player, "welcome", nil)
-	return map[string]any{"seat": uint64(len(p.players))}, nil
-}
-
-func (p *probeRoom) Leave(player string) {
-	for i, q := range p.players {
-		if q == player {
-			p.players = append(p.players[:i], p.players[i+1:]...)
-			break
-		}
-	}
-	_ = p.r.Broadcast("left", player)
-}
-
-func (p *probeRoom) Message(player, name string, body any) (any, error) {
-	args, _ := body.(map[string]any)
-	switch name {
-	case "echo":
-		return body, nil
-	case "fail":
-		return nil, sdk.Errorf(sdk.CodeBadRequest, "failed on purpose")
-	case "pid":
-		return uint64(os.Getpid()), nil
-	case "sleep":
-		ms, _ := args["ms"].(uint64)
-		time.Sleep(time.Duration(ms) * time.Millisecond)
-		return nil, nil
-	case "timer":
-		ms, _ := args["ms"].(uint64)
-		id, err := p.r.SetTimer("t", time.Duration(ms)*time.Millisecond)
-		return map[string]any{"timer": id}, err
-	case "cancel":
-		id, _ := args["timer"].(uint64)
-		ok, err := p.r.CancelTimer(id)
-		return ok, err
-	case "send":
-		to, _ := args["to"].(string)
-		return nil, p.r.Send(to, "note", args["text"])
-	case "close":
-		return nil, p.r.Close("asked")
-	case "log":
-		return nil, p.r.Log(slog.LevelInfo, "hello from the room")
-	case "say":
-		return nil, p.r.Broadcast("said", map[string]any{"player": player, "body": body}, player)
-	}
-	return nil, sdk.Errorf(sdk.CodeNotFound, "unknown %q", name)
-}
-
-func (p *probeRoom) Tick(n uint64, messages []sdk.PlayerMessage) {
-	names := make([]any, len(messages))
-	for i, m := range messages {
-		names[i] = m.Player + ":" + m.Name
-	}
-	_ = p.r.Broadcast("ticked", map[string]any{"tick": n, "messages": names})
-}
-
-func (p *probeRoom) Timer(id uint64, name string) {
-	_ = p.r.Broadcast("fired", map[string]any{"timer": id, "name": name})
-}
-
-func (p *probeRoom) Closing(string) {}
 
 // testEnv is a running runtime on an in-process bus.
 type testEnv struct {

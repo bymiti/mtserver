@@ -11,6 +11,7 @@ import (
 	"github.com/goforgames/gopherserver/internal/bus"
 	"github.com/goforgames/gopherserver/internal/contract"
 	"github.com/goforgames/gopherserver/internal/protocol"
+	"github.com/goforgames/gopherserver/internal/runtime/internal/probe"
 	"github.com/goforgames/gopherserver/internal/unixsock"
 	sdk "github.com/goforgames/gopherserver/sdk/go"
 )
@@ -19,168 +20,180 @@ import (
 // and errors from the game, one-way messages, host calls and leaving until
 // the room is empty and closes.
 func TestRoomLifecycle(t *testing.T) {
-	e := startRuntime(t, spawnSpec(socketDir(t), 1, "probe", 0))
-	ada, bob := e.player(t, "ada"), e.player(t, "bob")
+	bothKinds(t, func(t *testing.T, spec specFunc) {
+		e := startRuntime(t, spec(1, "probe", 0))
+		ada, bob := e.player(t, "ada"), e.player(t, "bob")
 
-	body := ada.createRoomReply(1, nil)
-	id := body["room"].(uint64)
-	if want := map[string]any{"seat": uint64(1)}; !reflect.DeepEqual(body["joined"], want) {
-		t.Fatalf("creator joined with %v, want %v", body["joined"], want)
-	}
-	room := bus.Room(id)
-	if got, ok := e.reg.Get(id); !ok || got.Game != "probe" || got.Version != "0.1.0" || got.Players != 1 {
-		t.Fatalf("registry has %+v, %v", got, ok)
-	}
+		body := ada.createRoomReply(1, nil)
+		id := body["room"].(uint64)
+		if want := map[string]any{"seat": uint64(1)}; !reflect.DeepEqual(body["joined"], want) {
+			t.Fatalf("creator joined with %v, want %v", body["joined"], want)
+		}
+		room := bus.Room(id)
+		if got, ok := e.reg.Get(id); !ok || got.Game != "probe" || got.Version != "0.1.0" || got.Players != 1 {
+			t.Fatalf("registry has %+v, %v", got, ok)
+		}
 
-	if got := wantReply(t, bob.request(room, contract.ClientJoinRoom, nil)); !reflect.DeepEqual(got, map[string]any{"seat": uint64(2)}) {
-		t.Fatalf("join answered %v", got)
-	}
-	// What the game sends a player while it joins arrives.
-	bob.expect("welcome")
-	if got := wantReply(t, ada.request(room, "echo", "hi")); got != "hi" {
-		t.Fatalf("echo answered %v", got)
-	}
-	wantError(t, ada.request(room, "fail", nil), protocol.CodeBadRequest)
-	wantReply(t, ada.request(room, "log", nil))
+		if got := wantReply(t, bob.request(room, contract.ClientJoinRoom, nil)); !reflect.DeepEqual(got, map[string]any{"seat": uint64(2)}) {
+			t.Fatalf("join answered %v", got)
+		}
+		// What the game sends a player while it joins arrives.
+		bob.expect("welcome")
+		if got := wantReply(t, ada.request(room, "echo", "hi")); got != "hi" {
+			t.Fatalf("echo answered %v", got)
+		}
+		wantError(t, ada.request(room, "fail", nil), protocol.CodeBadRequest)
+		wantReply(t, ada.request(room, "log", nil))
 
-	ada.tell(room, "say", "hello")
-	said := bob.expect("said")
-	if said.Target != (protocol.Target{Type: protocol.TargetRoom, ID: id}) {
-		t.Fatalf("broadcast came from %+v", said.Target)
-	}
-	if want := map[string]any{"player": "ada", "body": "hello"}; !reflect.DeepEqual(said.Body, want) {
-		t.Fatalf("said %v, want %v", said.Body, want)
-	}
+		ada.tell(room, "say", "hello")
+		said := bob.expect("said")
+		if said.Target != (protocol.Target{Type: protocol.TargetRoom, ID: id}) {
+			t.Fatalf("broadcast came from %+v", said.Target)
+		}
+		if want := map[string]any{"player": "ada", "body": "hello"}; !reflect.DeepEqual(said.Body, want) {
+			t.Fatalf("said %v, want %v", said.Body, want)
+		}
 
-	wantReply(t, ada.request(room, "send", map[string]any{"to": "bob", "text": "psst"}))
-	if note := bob.expect("note"); note.Body != "psst" {
-		t.Fatalf("note %v", note.Body)
-	}
+		wantReply(t, ada.request(room, "send", map[string]any{"to": "bob", "text": "psst"}))
+		if note := bob.expect("note"); note.Body != "psst" {
+			t.Fatalf("note %v", note.Body)
+		}
 
-	wantReply(t, ada.request(room, contract.ClientLeaveRoom, nil))
-	if left := bob.expect("left"); left.Body != "ada" {
-		t.Fatalf("left %v", left.Body)
-	}
-	wantError(t, ada.request(room, "echo", nil), protocol.CodeForbidden)
-	wantReply(t, bob.request(room, contract.ClientLeaveRoom, nil))
-	eventually(t, "the empty room to close", func() bool {
-		_, ok := e.reg.Get(id)
-		return !ok
+		wantReply(t, ada.request(room, contract.ClientLeaveRoom, nil))
+		if left := bob.expect("left"); left.Body != "ada" {
+			t.Fatalf("left %v", left.Body)
+		}
+		wantError(t, ada.request(room, "echo", nil), protocol.CodeForbidden)
+		wantReply(t, bob.request(room, contract.ClientLeaveRoom, nil))
+		eventually(t, "the empty room to close", func() bool {
+			_, ok := e.reg.Get(id)
+			return !ok
+		})
+		ada.quiet(50 * time.Millisecond)
 	})
-	ada.quiet(50 * time.Millisecond)
 }
 
 // TestRefusals checks that the game's refusals reach the client: a room it
 // will not create, a full room, and messages from non-members.
 func TestRefusals(t *testing.T) {
-	e := startRuntime(t, spawnSpec(socketDir(t), 1, "probe", 0))
-	ada, bob, cy := e.player(t, "ada"), e.player(t, "bob"), e.player(t, "cy")
-	id := ada.createRoom(1, nil)
-	room := bus.Room(id)
+	bothKinds(t, func(t *testing.T, spec specFunc) {
+		e := startRuntime(t, spec(1, "probe", 0))
+		ada, bob, cy := e.player(t, "ada"), e.player(t, "bob"), e.player(t, "cy")
+		id := ada.createRoom(1, nil)
+		room := bus.Room(id)
 
-	wantError(t, ada.request(bus.Game(1), contract.ClientCreateRoom, "refuse"), protocol.CodeForbidden)
-	wantError(t, ada.request(bus.Game(1), "nonsense", nil), protocol.CodeNotFound)
-	wantError(t, ada.request(room, contract.ClientJoinRoom, nil), protocol.CodeForbidden) // already in
-	wantError(t, cy.request(room, "echo", nil), protocol.CodeForbidden)
-	cy.tell(room, "say", "x")
-	wantError(t, cy.next(), protocol.CodeForbidden)
+		wantError(t, ada.request(bus.Game(1), contract.ClientCreateRoom, "refuse"), protocol.CodeForbidden)
+		wantError(t, ada.request(bus.Game(1), "nonsense", nil), protocol.CodeNotFound)
+		wantError(t, ada.request(room, contract.ClientJoinRoom, nil), protocol.CodeForbidden) // already in
+		wantError(t, cy.request(room, "echo", nil), protocol.CodeForbidden)
+		cy.tell(room, "say", "x")
+		wantError(t, cy.next(), protocol.CodeForbidden)
 
-	bob.join(room)
-	wantError(t, cy.request(room, contract.ClientJoinRoom, nil), protocol.CodeForbidden) // full
-	if got, _ := e.reg.Get(id); got.Players != 2 {
-		t.Fatalf("registry counts %d players, want 2", got.Players)
-	}
+		bob.join(room)
+		wantError(t, cy.request(room, contract.ClientJoinRoom, nil), protocol.CodeForbidden) // full
+		if got, _ := e.reg.Get(id); got.Players != 2 {
+			t.Fatalf("registry counts %d players, want 2", got.Players)
+		}
+	})
 }
 
 // TestTimers sets a timer that fires and one that is cancelled in time.
 func TestTimers(t *testing.T) {
-	e := startRuntime(t, spawnSpec(socketDir(t), 1, "probe", 0))
-	ada := e.player(t, "ada")
-	room := bus.Room(ada.createRoom(1, nil))
+	bothKinds(t, func(t *testing.T, spec specFunc) {
+		e := startRuntime(t, spec(1, "probe", 0))
+		ada := e.player(t, "ada")
+		room := bus.Room(ada.createRoom(1, nil))
 
-	first := wantReply(t, ada.request(room, "timer", map[string]any{"ms": uint64(30)})).(map[string]any)["timer"]
-	fired := ada.expect("fired")
-	if want := map[string]any{"timer": first, "name": "t"}; !reflect.DeepEqual(fired.Body, want) {
-		t.Fatalf("fired %v, want %v", fired.Body, want)
-	}
-	if got := wantReply(t, ada.request(room, "cancel", map[string]any{"timer": first})); got != false {
-		t.Fatalf("cancelling a fired timer answered %v", got)
-	}
+		first := wantReply(t, ada.request(room, "timer", map[string]any{"ms": uint64(30)})).(map[string]any)["timer"]
+		fired := ada.expect("fired")
+		if want := map[string]any{"timer": first, "name": "t"}; !reflect.DeepEqual(fired.Body, want) {
+			t.Fatalf("fired %v, want %v", fired.Body, want)
+		}
+		if got := wantReply(t, ada.request(room, "cancel", map[string]any{"timer": first})); got != false {
+			t.Fatalf("cancelling a fired timer answered %v", got)
+		}
 
-	second := wantReply(t, ada.request(room, "timer", map[string]any{"ms": uint64(200)})).(map[string]any)["timer"]
-	if got := wantReply(t, ada.request(room, "cancel", map[string]any{"timer": second})); got != true {
-		t.Fatalf("cancel answered %v", got)
-	}
-	ada.quiet(300 * time.Millisecond)
+		second := wantReply(t, ada.request(room, "timer", map[string]any{"ms": uint64(200)})).(map[string]any)["timer"]
+		if got := wantReply(t, ada.request(room, "cancel", map[string]any{"timer": second})); got != true {
+			t.Fatalf("cancel answered %v", got)
+		}
+		ada.quiet(300 * time.Millisecond)
+	})
 }
 
 // TestGameClosesRoom checks that a room the game closes tells its players,
 // stops answering and leaves the registry.
 func TestGameClosesRoom(t *testing.T) {
-	e := startRuntime(t, spawnSpec(socketDir(t), 1, "probe", 0))
-	ada, bob := e.player(t, "ada"), e.player(t, "bob")
-	id := ada.createRoom(1, nil)
-	room := bus.Room(id)
-	bob.join(room)
+	bothKinds(t, func(t *testing.T, spec specFunc) {
+		e := startRuntime(t, spec(1, "probe", 0))
+		ada, bob := e.player(t, "ada"), e.player(t, "bob")
+		id := ada.createRoom(1, nil)
+		room := bus.Room(id)
+		bob.join(room)
 
-	wantReply(t, ada.request(room, "close", nil))
-	for _, p := range []*player{ada, bob} {
-		if closed := p.expect(contract.ClientRoomClosed); !reflect.DeepEqual(closed.Body, map[string]any{"reason": "asked"}) {
-			t.Fatalf("closed %v", closed.Body)
+		wantReply(t, ada.request(room, "close", nil))
+		for _, p := range []*player{ada, bob} {
+			if closed := p.expect(contract.ClientRoomClosed); !reflect.DeepEqual(closed.Body, map[string]any{"reason": "asked"}) {
+				t.Fatalf("closed %v", closed.Body)
+			}
 		}
-	}
-	if _, err := ada.publish(room, protocol.KindRequest, "echo", nil); err == nil {
-		t.Fatal("the closed room still has an address")
-	}
-	if _, ok := e.reg.Get(id); ok {
-		t.Fatal("the closed room is still registered")
-	}
+		if _, err := ada.publish(room, protocol.KindRequest, "echo", nil); err == nil {
+			t.Fatal("the closed room still has an address")
+		}
+		if _, ok := e.reg.Get(id); ok {
+			t.Fatal("the closed room is still registered")
+		}
+	})
 }
 
 // TestTicksBatchMessages checks that a game with ticks gets one tick event
 // per interval carrying the one-way messages since the last tick, while
 // requests still get answers at once.
 func TestTicksBatchMessages(t *testing.T) {
-	e := startRuntime(t, spawnSpec(socketDir(t), 1, "ticker", 50*time.Millisecond))
-	ada := e.player(t, "ada")
-	room := bus.Room(ada.createRoom(1, nil))
+	bothKinds(t, func(t *testing.T, spec specFunc) {
+		e := startRuntime(t, spec(1, "ticker", 50*time.Millisecond))
+		ada := e.player(t, "ada")
+		room := bus.Room(ada.createRoom(1, nil))
 
-	ada.tell(room, "a", nil)
-	ada.tell(room, "b", nil)
-	if got := wantReply(t, ada.request(room, "echo", "now")); got != "now" {
-		t.Fatalf("echo answered %v", got)
-	}
-	var last uint64
-	for {
-		tick := ada.expect("ticked").Body.(map[string]any)
-		n := tick["tick"].(uint64)
-		if n <= last {
-			t.Fatalf("tick %d after %d", n, last)
+		ada.tell(room, "a", nil)
+		ada.tell(room, "b", nil)
+		if got := wantReply(t, ada.request(room, "echo", "now")); got != "now" {
+			t.Fatalf("echo answered %v", got)
 		}
-		last = n
-		msgs := tick["messages"].([]any)
-		if len(msgs) == 0 {
-			continue
+		var last uint64
+		for {
+			tick := ada.expect("ticked").Body.(map[string]any)
+			n := tick["tick"].(uint64)
+			if n <= last {
+				t.Fatalf("tick %d after %d", n, last)
+			}
+			last = n
+			msgs := tick["messages"].([]any)
+			if len(msgs) == 0 {
+				continue
+			}
+			if want := []any{"ada:a", "ada:b"}; !reflect.DeepEqual(msgs, want) {
+				t.Fatalf("tick %d carried %v, want %v", n, msgs, want)
+			}
+			break
 		}
-		if want := []any{"ada:a", "ada:b"}; !reflect.DeepEqual(msgs, want) {
-			t.Fatalf("tick %d carried %v, want %v", n, msgs, want)
-		}
-		break
-	}
+	})
 }
 
 // TestSessionEndedLeavesRooms checks that an ended session's player leaves
 // its rooms.
 func TestSessionEndedLeavesRooms(t *testing.T) {
-	e := startRuntime(t, spawnSpec(socketDir(t), 1, "probe", 0))
-	ada, bob := e.player(t, "ada"), e.player(t, "bob")
-	room := bus.Room(ada.createRoom(1, nil))
-	bob.join(room)
+	bothKinds(t, func(t *testing.T, spec specFunc) {
+		e := startRuntime(t, spec(1, "probe", 0))
+		ada, bob := e.player(t, "ada"), e.player(t, "bob")
+		room := bus.Room(ada.createRoom(1, nil))
+		bob.join(room)
 
-	e.rt.SessionEnded("ada")
-	if left := bob.expect("left"); left.Body != "ada" {
-		t.Fatalf("left %v", left.Body)
-	}
+		e.rt.SessionEnded("ada")
+		if left := bob.expect("left"); left.Body != "ada" {
+			t.Fatalf("left %v", left.Body)
+		}
+	})
 }
 
 // TestCrashClosesOnlyItsRooms kills one of two game processes: its rooms
@@ -230,7 +243,7 @@ func TestAttachReconnects(t *testing.T) {
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
-		srv := &sdk.Server{Game: &probeGame{name: "attached"}}
+		srv := &sdk.Server{Game: &probe.Game{Name: "attached"}}
 		go func() { done <- srv.Serve(ctx, ln) }()
 		return func() {
 			cancel()
@@ -288,7 +301,7 @@ func TestWrongGameIsRefused(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- (&sdk.Server{Game: &probeGame{name: "impostor"}}).Serve(ctx, ln) }()
+	go func() { done <- (&sdk.Server{Game: &probe.Game{Name: "impostor"}}).Serve(ctx, ln) }()
 	defer func() {
 		cancel()
 		if err := <-done; err != nil {

@@ -5,8 +5,8 @@ An open-source multiplayer game server written in Go.
 **Status:** early development. The core process connects to Postgres and
 Redis, applies its database migrations on start, accepts clients over TCP and
 WebSocket using its binary protocol, with session resume, serves the store
-API on a Unix socket, and runs games as separate processes, written with the
-Go SDK in `sdk/go`; the WASM runtime is not built yet. See
+API on a Unix socket, and runs games written with the Go SDK in `sdk/go`,
+as separate processes or as WASM modules with one instance per room. See
 [docs/architecture.md](docs/architecture.md) for the design,
 [docs/protocol.md](docs/protocol.md) for the client protocol and
 [docs/game-contract.md](docs/game-contract.md) for the game contract.
@@ -44,11 +44,19 @@ export GOPHERSERVER_GAMES='1:tictactoe:spawn:/tmp/gs/tictactoe'
 go run ./cmd/gopherserver
 ```
 
+Or, from the same command, as a WASM module the server runs:
+
+```sh
+GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -o /tmp/gs/tictactoe.wasm ./examples/tictactoe/cmd/tictactoe
+export GOPHERSERVER_GAMES='1:tictactoe:wasm:/tmp/gs/tictactoe.wasm'
+go run ./cmd/gopherserver
+```
+
 Clients then create a room with the request `room.create` to game 1 and
 play it as [examples/tictactoe](examples/tictactoe/tictactoe.go) describes.
-`GOPHERSERVER_GAMES` takes comma-separated `id:name:spawn:command` and
-`id:name:attach:socket` entries; [docs/game-contract.md](docs/game-contract.md)
-explains both.
+`GOPHERSERVER_GAMES` takes comma-separated `id:name:spawn:command`,
+`id:name:attach:socket` and `id:name:wasm:path` entries;
+[docs/game-contract.md](docs/game-contract.md) explains them.
 
 Run the tests, including the integration tests against the compose stack:
 

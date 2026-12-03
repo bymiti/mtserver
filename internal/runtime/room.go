@@ -27,8 +27,8 @@ type (
 		id   uint64
 		name string
 	}
-	// closeRoom closes the room, telling the game unless its connection
-	// is lost.
+	// closeRoom closes the room, telling the game unless its link is
+	// lost.
 	closeRoom struct {
 		reason string
 		lost   bool
@@ -37,15 +37,18 @@ type (
 
 // room is one room of a game. Its loop handles client messages and events
 // one at a time; the game's host calls read its members and timers under
-// mu from the connection's reader.
+// mu, from the game connection's reader or, in a WASM room, from the loop
+// while the instance handles an event.
 type room struct {
 	g      *game
 	id     uint64
-	conn   *gameConn
+	link   link
 	tick   time.Duration
 	sub    bus.Subscription
 	events *queue[any]
 	done   chan struct{} // closed once the loop has returned
+	// release, when set, frees the room's link once the room has closed.
+	release func()
 
 	mu        sync.Mutex
 	members   map[string]struct{}
@@ -54,11 +57,11 @@ type room struct {
 	closed    bool
 }
 
-func newRoom(g *game, conn *gameConn, info gameInfo, id uint64, sub bus.Subscription) *room {
+func newRoom(g *game, lnk link, info gameInfo, id uint64, sub bus.Subscription) *room {
 	return &room{
 		g:       g,
 		id:      id,
-		conn:    conn,
+		link:    lnk,
 		tick:    info.tick,
 		sub:     sub,
 		events:  newQueue[any](),
@@ -104,7 +107,7 @@ func (r *room) run() {
 		case <-tickC:
 			ticks++
 			m := tickMessage(r.target(), ticks, batch.take())
-			if err := r.conn.write(m, nil); err != nil {
+			if err := r.link.notify(m.Target, m.Name, m.Body); err != nil {
 				r.g.log.Debug("tick to game failed", "room", r.id, "err", err)
 			}
 		}
@@ -261,14 +264,13 @@ func (r *room) isMember(session string) bool {
 func (r *room) call(name string, body any) (any, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), r.g.rt.cfg.CallTimeout)
 	defer cancel()
-	return r.conn.call(ctx, r.target(), name, body)
+	return r.link.call(ctx, r.target(), name, body)
 }
 
-// notify sends the game a message about the room. A lost connection
-// closes the room through the game, so only errUnsendable may need
-// handling by the caller.
+// notify sends the game a message about the room. A lost link closes the
+// room itself, so only errUnsendable may need handling by the caller.
 func (r *room) notify(name string, body any) error {
-	err := r.conn.notify(r.target(), name, body)
+	err := r.link.notify(r.target(), name, body)
 	if err != nil {
 		r.g.log.Debug("message to game failed", "room", r.id, "event", name, "err", err)
 	}
@@ -365,6 +367,9 @@ func (r *room) finish(c closeRoom) {
 	for _, p := range players {
 		r.deliver(p, protocol.Message{Kind: protocol.KindMessage, Name: contract.ClientRoomClosed,
 			Body: map[string]any{"reason": c.reason}})
+	}
+	if r.release != nil {
+		r.release()
 	}
 	r.g.log.Info("room closed", "room", r.id, "reason", c.reason)
 }

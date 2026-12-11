@@ -9,7 +9,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/goforgames/gopherserver/internal/contract"
+	"github.com/bymiti/mtserver/internal/contract"
 )
 
 // Errors of version management.

@@ -16,8 +16,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/goforgames/gopherserver/internal/protocol"
-	"github.com/goforgames/gopherserver/internal/testclient"
+	"github.com/bymiti/mtserver/internal/protocol"
+	"github.com/bymiti/mtserver/internal/testclient"
 )
 
 // Config sets up a load run.

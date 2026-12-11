@@ -16,9 +16,9 @@ import (
 
 	"go.uber.org/goleak"
 
-	"github.com/goforgames/gopherserver/internal/store"
-	"github.com/goforgames/gopherserver/internal/storeapi"
-	"github.com/goforgames/gopherserver/internal/unixsock"
+	"github.com/bymiti/mtserver/internal/store"
+	"github.com/bymiti/mtserver/internal/storeapi"
+	"github.com/bymiti/mtserver/internal/unixsock"
 )
 
 func TestMain(m *testing.M) {
@@ -27,9 +27,9 @@ func TestMain(m *testing.M) {
 
 // TestStore reads and writes through the store API of a real server.
 func TestStore(t *testing.T) {
-	url := os.Getenv("GOPHERSERVER_TEST_POSTGRES_URL")
+	url := os.Getenv("MTSERVER_TEST_POSTGRES_URL")
 	if url == "" {
-		t.Skip("GOPHERSERVER_TEST_POSTGRES_URL is not set")
+		t.Skip("MTSERVER_TEST_POSTGRES_URL is not set")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()

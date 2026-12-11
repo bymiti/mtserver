@@ -13,11 +13,11 @@ import (
 // the test when Redis is not configured.
 func testRedis(t *testing.T) (*redis.Client, string) {
 	t.Helper()
-	rdb, err := OpenRedis(testContext(t), envOrSkip(t, "GOPHERSERVER_TEST_REDIS_URL"))
+	rdb, err := OpenRedis(testContext(t), envOrSkip(t, "MTSERVER_TEST_REDIS_URL"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	prefix := "gopherserver:test:" + runID + ":" + t.Name() + ":"
+	prefix := "mtserver:test:" + runID + ":" + t.Name() + ":"
 	t.Cleanup(func() {
 		ctx := context.Background()
 		keys, _ := rdb.Keys(ctx, prefix+"*").Result()

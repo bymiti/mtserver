@@ -17,9 +17,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforgames/gopherserver/internal/store"
-	"github.com/goforgames/gopherserver/internal/storeapi"
-	"github.com/goforgames/gopherserver/internal/testclient"
+	"github.com/bymiti/mtserver/internal/store"
+	"github.com/bymiti/mtserver/internal/storeapi"
+	"github.com/bymiti/mtserver/internal/testclient"
 )
 
 // outputFile collects a process's output in a file, which the game
@@ -32,14 +32,14 @@ func (o *outputFile) String() string {
 	return string(b)
 }
 
-// buildServer builds the gopherserver binary into dir.
+// buildServer builds the mtserver binary into dir.
 func buildServer(t *testing.T, dir string) string {
 	t.Helper()
 	goTool, err := exec.LookPath("go")
 	if err != nil {
 		t.Fatalf("go tool: %v", err)
 	}
-	bin := filepath.Join(dir, "gopherserver")
+	bin := filepath.Join(dir, "mtserver")
 	cmd := exec.CommandContext(t.Context(), goTool, "build", "-o", bin, ".")
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -48,7 +48,7 @@ func buildServer(t *testing.T, dir string) string {
 	return bin
 }
 
-// serverProcess is the gopherserver binary running as a child process.
+// serverProcess is the mtserver binary running as a child process.
 type serverProcess struct {
 	cmd  *exec.Cmd
 	out  *outputFile
@@ -63,7 +63,7 @@ func startServer(t *testing.T, bin, sock, pgURL, redisURL string, extra ...strin
 	t.Helper()
 	var env []string
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "GOPHERSERVER_") {
+		if !strings.HasPrefix(kv, "MTSERVER_") {
 			env = append(env, kv)
 		}
 	}
@@ -152,10 +152,10 @@ func (p *serverProcess) stop(t *testing.T) {
 // the moment its store API has answered a batch of writes, restarts it and
 // reads every write back through the new process.
 func TestStoreWriteSurvivesKill(t *testing.T) {
-	pgURL := os.Getenv("GOPHERSERVER_TEST_POSTGRES_URL")
-	redisURL := os.Getenv("GOPHERSERVER_TEST_REDIS_URL")
+	pgURL := os.Getenv("MTSERVER_TEST_POSTGRES_URL")
+	redisURL := os.Getenv("MTSERVER_TEST_REDIS_URL")
 	if pgURL == "" || redisURL == "" {
-		t.Skip("GOPHERSERVER_TEST_POSTGRES_URL and GOPHERSERVER_TEST_REDIS_URL must both be set")
+		t.Skip("MTSERVER_TEST_POSTGRES_URL and MTSERVER_TEST_REDIS_URL must both be set")
 	}
 	// Unix socket paths are limited to about 100 bytes, so use a short
 	// directory rather than t.TempDir.
@@ -246,7 +246,7 @@ func TestStoreWriteSurvivesKill(t *testing.T) {
 		t.Fatalf("match.get after kill = %#v, %v", got, err)
 	}
 	second.stop(t)
-	if !strings.Contains(second.out.String(), "gopherserver stopped") {
+	if !strings.Contains(second.out.String(), "mtserver stopped") {
 		t.Fatalf("no clean stop logged:\n%s", second.out)
 	}
 	if _, err := os.Lstat(sock); !errors.Is(err, os.ErrNotExist) {
@@ -276,10 +276,10 @@ func (p *serverProcess) addrs(t *testing.T) (tcp, admin string) {
 // A core started again stops them, starts the configured game afresh and
 // serves it, so a new match plays to the end.
 func TestGameServedAfterCoreKill(t *testing.T) {
-	pgURL := os.Getenv("GOPHERSERVER_TEST_POSTGRES_URL")
-	redisURL := os.Getenv("GOPHERSERVER_TEST_REDIS_URL")
+	pgURL := os.Getenv("MTSERVER_TEST_POSTGRES_URL")
+	redisURL := os.Getenv("MTSERVER_TEST_REDIS_URL")
 	if pgURL == "" || redisURL == "" {
-		t.Skip("GOPHERSERVER_TEST_POSTGRES_URL and GOPHERSERVER_TEST_REDIS_URL must both be set")
+		t.Skip("MTSERVER_TEST_POSTGRES_URL and MTSERVER_TEST_REDIS_URL must both be set")
 	}
 	dir, err := os.MkdirTemp("", "gs")
 	if err != nil {

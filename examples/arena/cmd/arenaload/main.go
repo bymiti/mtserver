@@ -18,7 +18,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/goforgames/gopherserver/examples/arena/load"
+	"github.com/bymiti/mtserver/examples/arena/load"
 )
 
 func main() {

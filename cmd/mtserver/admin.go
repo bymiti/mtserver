@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/goforgames/gopherserver/internal/runtime"
+	"github.com/bymiti/mtserver/internal/runtime"
 )
 
 // adminTimeout bounds one admin request, such as a version load.

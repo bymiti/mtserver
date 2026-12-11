@@ -10,13 +10,13 @@ import (
 	"runtime"
 	"time"
 
-	sdk "github.com/goforgames/gopherserver/sdk/go"
+	sdk "github.com/bymiti/mtserver/sdk/go"
 )
 
 // Environment the probe reads its settings from.
 const (
-	EnvName = "GOPHERSERVER_TEST_GAME"         // the game's name
-	EnvTick = "GOPHERSERVER_TEST_GAME_TICK_MS" // its tick, in milliseconds
+	EnvName = "MTSERVER_TEST_GAME"         // the game's name
+	EnvTick = "MTSERVER_TEST_GAME_TICK_MS" // its tick, in milliseconds
 )
 
 // SlowCreate is how long the probe game takes to accept a room created

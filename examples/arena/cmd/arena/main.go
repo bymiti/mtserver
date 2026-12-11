@@ -1,7 +1,7 @@
 //go:build !wasip1
 
 // Command arena runs the arena example as a game process. The server
-// starts it, or attaches to it, through GOPHERSERVER_GAME_SOCKET.
+// starts it, or attaches to it, through MTSERVER_GAME_SOCKET.
 //
 // The flag -name sets the name the game declares, so one build can run as
 // several games; it defaults to arena.
@@ -12,15 +12,15 @@
 //	GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -o arena.wasm .
 //
 // The module declares the name the server gives it in
-// GOPHERSERVER_GAME_NAME, or arena.
+// MTSERVER_GAME_NAME, or arena.
 package main
 
 import (
 	"flag"
 	"log"
 
-	"github.com/goforgames/gopherserver/examples/arena"
-	sdk "github.com/goforgames/gopherserver/sdk/go"
+	"github.com/bymiti/mtserver/examples/arena"
+	sdk "github.com/bymiti/mtserver/sdk/go"
 )
 
 func main() {

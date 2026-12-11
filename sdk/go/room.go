@@ -5,7 +5,7 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/goforgames/gopherserver/internal/contract"
+	"github.com/bymiti/mtserver/internal/contract"
 )
 
 // host carries a game's host calls to the server. A game process reaches

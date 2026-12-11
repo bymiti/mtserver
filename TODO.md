@@ -5,7 +5,7 @@ Decisions and next work, deferred for now.
 ## Decisions
 
 - [ ] **WASM end-to-end test timing.** `TestArenaUnderLoad/wasm` and
-  `TestTicTacToeWASMEndToEnd` in `cmd/gopherserver` compile the WASM module
+  `TestTicTacToeWASMEndToEnd` in `cmd/mtserver` compile the WASM module
   cold inside a 20 s wait (about 13.5 s on 2 cores under `-race`), so they can
   flake on slow CI runners. Options: wait on game readiness through the admin
   API (`GET /games` version status), or add a server setting for a WASM

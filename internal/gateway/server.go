@@ -15,10 +15,10 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/goforgames/gopherserver/internal/bus"
-	"github.com/goforgames/gopherserver/internal/protocol"
-	"github.com/goforgames/gopherserver/internal/router"
-	"github.com/goforgames/gopherserver/internal/transport"
+	"github.com/bymiti/mtserver/internal/bus"
+	"github.com/bymiti/mtserver/internal/protocol"
+	"github.com/bymiti/mtserver/internal/router"
+	"github.com/bymiti/mtserver/internal/transport"
 )
 
 // Server is the gateway. It accepts connections, runs the handshake, keeps

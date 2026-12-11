@@ -5,10 +5,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforgames/gopherserver/internal/bus"
-	"github.com/goforgames/gopherserver/internal/contract"
-	"github.com/goforgames/gopherserver/internal/protocol"
-	"github.com/goforgames/gopherserver/internal/runtime/internal/probe"
+	"github.com/bymiti/mtserver/internal/bus"
+	"github.com/bymiti/mtserver/internal/contract"
+	"github.com/bymiti/mtserver/internal/protocol"
+	"github.com/bymiti/mtserver/internal/runtime/internal/probe"
 )
 
 // liveSessions tracks which sessions are live, as the gateway does for

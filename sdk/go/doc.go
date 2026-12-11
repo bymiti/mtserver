@@ -1,4 +1,4 @@
-// Package sdk is the Go SDK for writing gopherserver games. It is a thin
+// Package sdk is the Go SDK for writing mtserver games. It is a thin
 // layer over the game contract (docs/game-contract.md): it turns the
 // server's events into calls on a Game and its RoomHandlers, and offers
 // the host calls (send, broadcast, store access, timers, logging and

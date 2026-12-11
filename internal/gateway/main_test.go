@@ -14,11 +14,11 @@ import (
 	"github.com/redis/go-redis/v9"
 	"go.uber.org/goleak"
 
-	"github.com/goforgames/gopherserver/internal/bus"
-	"github.com/goforgames/gopherserver/internal/protocol"
-	"github.com/goforgames/gopherserver/internal/router"
-	"github.com/goforgames/gopherserver/internal/store"
-	"github.com/goforgames/gopherserver/internal/testclient"
+	"github.com/bymiti/mtserver/internal/bus"
+	"github.com/bymiti/mtserver/internal/protocol"
+	"github.com/bymiti/mtserver/internal/router"
+	"github.com/bymiti/mtserver/internal/store"
+	"github.com/bymiti/mtserver/internal/testclient"
 )
 
 func TestMain(m *testing.M) {
@@ -53,9 +53,9 @@ type env struct {
 // configured.
 func redisOrSkip(t *testing.T) *redis.Client {
 	t.Helper()
-	url := os.Getenv("GOPHERSERVER_TEST_REDIS_URL")
+	url := os.Getenv("MTSERVER_TEST_REDIS_URL")
 	if url == "" {
-		t.Skip("GOPHERSERVER_TEST_REDIS_URL is not set")
+		t.Skip("MTSERVER_TEST_REDIS_URL is not set")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -79,7 +79,7 @@ func newEnv(t *testing.T, edit func(*Config)) *env {
 func newEnvUDP(t *testing.T, edit func(*Config), withUDP bool) *env {
 	t.Helper()
 	rdb := redisOrSkip(t)
-	prefix := "gopherserver:test:" + runID + ":" + t.Name() + ":"
+	prefix := "mtserver:test:" + runID + ":" + t.Name() + ":"
 	t.Cleanup(func() { deleteKeys(rdb, prefix) })
 
 	e := &env{bus: bus.NewLocal(), store: NewSessionStore(rdb, prefix)}

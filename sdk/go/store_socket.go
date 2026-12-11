@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/goforgames/gopherserver/internal/protocol"
+	"github.com/bymiti/mtserver/internal/protocol"
 )
 
 // newSocketStore returns the store of game, reached over the store API

@@ -16,13 +16,13 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/goforgames/gopherserver/internal/protocol"
-	"github.com/goforgames/gopherserver/internal/transport"
-	"github.com/goforgames/gopherserver/pkg/wire"
+	"github.com/bymiti/mtserver/internal/protocol"
+	"github.com/bymiti/mtserver/internal/transport"
+	"github.com/bymiti/mtserver/pkg/wire"
 )
 
 // Name is the client name sent in hello.
-const Name = "gopherserver-testclient"
+const Name = "mtserver-testclient"
 
 // Dial opens a new transport connection to the server.
 type Dial func(ctx context.Context) (transport.Conn, error)

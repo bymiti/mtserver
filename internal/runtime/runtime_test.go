@@ -8,12 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforgames/gopherserver/internal/bus"
-	"github.com/goforgames/gopherserver/internal/contract"
-	"github.com/goforgames/gopherserver/internal/protocol"
-	"github.com/goforgames/gopherserver/internal/runtime/internal/probe"
-	"github.com/goforgames/gopherserver/internal/unixsock"
-	sdk "github.com/goforgames/gopherserver/sdk/go"
+	"github.com/bymiti/mtserver/internal/bus"
+	"github.com/bymiti/mtserver/internal/contract"
+	"github.com/bymiti/mtserver/internal/protocol"
+	"github.com/bymiti/mtserver/internal/runtime/internal/probe"
+	"github.com/bymiti/mtserver/internal/unixsock"
+	sdk "github.com/bymiti/mtserver/sdk/go"
 )
 
 // TestRoomLifecycle plays a room of a spawned game: create, join, requests

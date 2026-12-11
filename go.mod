@@ -1,4 +1,4 @@
-module github.com/goforgames/gopherserver
+module github.com/bymiti/mtserver
 
 go 1.27
 

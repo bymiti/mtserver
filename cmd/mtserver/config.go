@@ -8,31 +8,31 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/goforgames/gopherserver/internal/runtime"
+	"github.com/bymiti/mtserver/internal/runtime"
 )
 
 // Environment variables that configure the server.
 const (
-	envPostgresURL = "GOPHERSERVER_POSTGRES_URL"
-	envRedisURL    = "GOPHERSERVER_REDIS_URL"
-	envTCPAddr     = "GOPHERSERVER_TCP_ADDR"
-	envWSAddr      = "GOPHERSERVER_WS_ADDR"
-	envUDPAddr     = "GOPHERSERVER_UDP_ADDR"
-	envWSOrigins   = "GOPHERSERVER_WS_ORIGINS"
-	envStoreSocket = "GOPHERSERVER_STORE_SOCKET"
-	envGames       = "GOPHERSERVER_GAMES"
-	envAdminToken  = "GOPHERSERVER_ADMIN_TOKEN"
-	envAdminAddr   = "GOPHERSERVER_ADMIN_ADDR"
+	envPostgresURL = "MTSERVER_POSTGRES_URL"
+	envRedisURL    = "MTSERVER_REDIS_URL"
+	envTCPAddr     = "MTSERVER_TCP_ADDR"
+	envWSAddr      = "MTSERVER_WS_ADDR"
+	envUDPAddr     = "MTSERVER_UDP_ADDR"
+	envWSOrigins   = "MTSERVER_WS_ORIGINS"
+	envStoreSocket = "MTSERVER_STORE_SOCKET"
+	envGames       = "MTSERVER_GAMES"
+	envAdminToken  = "MTSERVER_ADMIN_TOKEN"
+	envAdminAddr   = "MTSERVER_ADMIN_ADDR"
 	// envHandoverSocket is the Unix socket a core listens on for the core
 	// that takes over from it.
-	envHandoverSocket = "GOPHERSERVER_HANDOVER_SOCKET"
+	envHandoverSocket = "MTSERVER_HANDOVER_SOCKET"
 	// envTakeOver, when true, makes a core take over from the one
 	// listening on the handover socket instead of opening its own
 	// sockets.
-	envTakeOver = "GOPHERSERVER_TAKE_OVER"
+	envTakeOver = "MTSERVER_TAKE_OVER"
 	// envCoreCommand is the core program the supervisor runs; it defaults
 	// to the supervisor's own executable.
-	envCoreCommand = "GOPHERSERVER_CORE_COMMAND"
+	envCoreCommand = "MTSERVER_CORE_COMMAND"
 )
 
 // Default listen addresses for client connections.

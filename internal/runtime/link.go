@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/goforgames/gopherserver/internal/protocol"
+	"github.com/bymiti/mtserver/internal/protocol"
 )
 
 // link carries a room's events to the code of its game: the connection to

@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/goforgames/gopherserver/internal/runtime/internal/probe"
-	sdk "github.com/goforgames/gopherserver/sdk/go"
+	"github.com/bymiti/mtserver/internal/runtime/internal/probe"
+	sdk "github.com/bymiti/mtserver/sdk/go"
 )
 
 func init() {

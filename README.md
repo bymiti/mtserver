@@ -1,4 +1,4 @@
-# gopherserver
+# mtserver
 
 An open-source multiplayer game server written in Go. Games plug in at
 runtime, written in any language, as separate processes or WASM modules;
@@ -6,7 +6,7 @@ clients connect over TCP, WebSocket and UDP; and both games and the server
 itself update without ending players' sessions or matches. Important data
 goes to Postgres, sessions and the room directory to Redis.
 
-gopherserver is inspired by SmartFoxServer. It uses its own protocol and code;
+mtserver is inspired by SmartFoxServer. It uses its own protocol and code;
 SmartFoxServer is a product of gotoAndPlay, and this project is not affiliated
 with or endorsed by them.
 
@@ -18,13 +18,13 @@ the server with the arena example game:
 ```sh
 docker compose up -d --wait
 
-export GOPHERSERVER_POSTGRES_URL='postgres://gopherserver:gopherserver@127.0.0.1:55432/gopherserver?sslmode=disable'
-export GOPHERSERVER_REDIS_URL='redis://127.0.0.1:56379/0'
+export MTSERVER_POSTGRES_URL='postgres://mtserver:mtserver@127.0.0.1:55432/mtserver?sslmode=disable'
+export MTSERVER_REDIS_URL='redis://127.0.0.1:56379/0'
 mkdir -p /tmp/gs
 go build -o /tmp/gs/arena ./examples/arena/cmd/arena
-export GOPHERSERVER_STORE_SOCKET=/tmp/gs/store.sock
-export GOPHERSERVER_GAMES='1:arena:spawn:/tmp/gs/arena'
-go run ./cmd/gopherserver
+export MTSERVER_STORE_SOCKET=/tmp/gs/store.sock
+export MTSERVER_GAMES='1:arena:spawn:/tmp/gs/arena'
+go run ./cmd/mtserver
 ```
 
 In another terminal, play it with 20 simulated clients for 5 seconds:

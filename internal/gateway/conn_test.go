@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"testing"
 
-	"github.com/goforgames/gopherserver/internal/protocol"
+	"github.com/bymiti/mtserver/internal/protocol"
 )
 
 // A client that pings faster than it reads must not grow the queue of

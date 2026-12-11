@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforgames/gopherserver/internal/protocol"
+	"github.com/bymiti/mtserver/internal/protocol"
 )
 
 func newTestRoom(players int) *room {

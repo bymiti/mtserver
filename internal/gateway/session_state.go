@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/goforgames/gopherserver/pkg/wire"
+	"github.com/bymiti/mtserver/pkg/wire"
 )
 
 // stateVersion is the format of saved session state. A server refuses to

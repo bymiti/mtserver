@@ -13,7 +13,7 @@ import (
 )
 
 // DefaultRoomPrefix starts the Redis key of every room directory entry.
-const DefaultRoomPrefix = "gopherserver:rooms:"
+const DefaultRoomPrefix = "mtserver:rooms:"
 
 // Room is one room directory entry.
 type Room struct {

@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/goforgames/gopherserver/internal/protocol"
-	"github.com/goforgames/gopherserver/pkg/wire"
+	"github.com/bymiti/mtserver/internal/protocol"
+	"github.com/bymiti/mtserver/pkg/wire"
 )
 
 // TestUnsendableKeepsTheConnection sends what cannot go on the wire: it

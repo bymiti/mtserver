@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/goforgames/gopherserver/internal/protocol"
+	"github.com/bymiti/mtserver/internal/protocol"
 )
 
 // UDP is a session's datagram binding seen from the client. One goroutine

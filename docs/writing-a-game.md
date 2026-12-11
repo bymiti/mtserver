@@ -67,13 +67,13 @@ and UDP state. Both build either way.
 Go is the only language with an SDK so far. A game in another language
 speaks the contract directly:
 
-1. Encode and decode frames and messages in gopherserver's binary
+1. Encode and decode frames and messages in mtserver's binary
    encoding ([protocol.md](protocol.md)).
 2. **As a game process:** listen on the Unix socket named by
-   `GOPHERSERVER_GAME_SOCKET`. The core connects, asks `game.describe`,
+   `MTSERVER_GAME_SOCKET`. The core connects, asks `game.describe`,
    and then sends room events, which the game answers as the contract
    says. Reach the store on the socket named by
-   `GOPHERSERVER_STORE_SOCKET` ([architecture.md](architecture.md#store-api)).
+   `MTSERVER_STORE_SOCKET` ([architecture.md](architecture.md#store-api)).
    Survive core updates by handling `room.sync`, `game.detach` and
    `game.attach` ([game-contract.md](game-contract.md#core-updates)).
 3. **As a WASM module:** export `_initialize` and `gopher_event`, and
@@ -81,7 +81,7 @@ speaks the contract directly:
    ([game-contract.md](game-contract.md#wasm-modules)). One instance runs
    per room.
 
-Then add the game to `GOPHERSERVER_GAMES`
+Then add the game to `MTSERVER_GAMES`
 ([game-contract.md](game-contract.md#running-games)), or load it as a new
 version of a running game through the admin API
 ([updates.md](updates.md#admin-api)).

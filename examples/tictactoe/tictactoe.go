@@ -1,4 +1,4 @@
-// Package tictactoe is a turn-based example game for gopherserver, built
+// Package tictactoe is a turn-based example game for mtserver, built
 // with the Go SDK. Two players take seats X and O in a room; X moves first.
 //
 // Clients send the request "move" with {cell: 0..8}, cells numbered row by
@@ -20,7 +20,7 @@ import (
 	"strings"
 	"time"
 
-	sdk "github.com/goforgames/gopherserver/sdk/go"
+	sdk "github.com/bymiti/mtserver/sdk/go"
 )
 
 // DefaultTurnTime is how long a player has for each move.

@@ -16,12 +16,12 @@ import (
 	"github.com/tetratelabs/wazero"
 	"go.uber.org/goleak"
 
-	"github.com/goforgames/gopherserver/internal/bus"
-	"github.com/goforgames/gopherserver/internal/contract"
-	"github.com/goforgames/gopherserver/internal/protocol"
-	"github.com/goforgames/gopherserver/internal/registry"
-	"github.com/goforgames/gopherserver/internal/runtime/internal/probe"
-	sdk "github.com/goforgames/gopherserver/sdk/go"
+	"github.com/bymiti/mtserver/internal/bus"
+	"github.com/bymiti/mtserver/internal/contract"
+	"github.com/bymiti/mtserver/internal/protocol"
+	"github.com/bymiti/mtserver/internal/registry"
+	"github.com/bymiti/mtserver/internal/runtime/internal/probe"
+	sdk "github.com/bymiti/mtserver/sdk/go"
 )
 
 // Environment of a test binary started as a game process, and of the

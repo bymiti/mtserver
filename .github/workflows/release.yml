@@ -22,7 +22,7 @@ jobs:
       - id: meta
         uses: docker/metadata-action@v6
         with:
-          images: ghcr.io/goforgames/gopherserver
+          images: ghcr.io/bymiti/mtserver
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}

@@ -6,8 +6,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/goforgames/gopherserver/internal/bus"
-	"github.com/goforgames/gopherserver/internal/protocol"
+	"github.com/bymiti/mtserver/internal/bus"
+	"github.com/bymiti/mtserver/internal/protocol"
 )
 
 // Errors for work on a session that has moved on.

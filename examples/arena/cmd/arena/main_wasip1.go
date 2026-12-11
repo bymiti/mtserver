@@ -5,14 +5,14 @@ package main
 import (
 	"os"
 
-	"github.com/goforgames/gopherserver/examples/arena"
-	sdk "github.com/goforgames/gopherserver/sdk/go"
+	"github.com/bymiti/mtserver/examples/arena"
+	sdk "github.com/bymiti/mtserver/sdk/go"
 )
 
 // A WASM module is a reactor: main does not run, and init hands the game
 // to the SDK.
 func init() {
-	sdk.Register(&arena.Game{Name: os.Getenv("GOPHERSERVER_GAME_NAME")})
+	sdk.Register(&arena.Game{Name: os.Getenv("MTSERVER_GAME_NAME")})
 }
 
 func main() {}

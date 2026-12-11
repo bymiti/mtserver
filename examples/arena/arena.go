@@ -1,4 +1,4 @@
-// Package arena is a real-time example game for gopherserver, built with
+// Package arena is a real-time example game for mtserver, built with
 // the Go SDK. Players move on a flat, square arena; the server ticks each
 // room at a fixed rate and the room moves everyone once per tick.
 //
@@ -34,7 +34,7 @@ import (
 	"slices"
 	"time"
 
-	sdk "github.com/goforgames/gopherserver/sdk/go"
+	sdk "github.com/bymiti/mtserver/sdk/go"
 )
 
 // Defaults for the game's settings.

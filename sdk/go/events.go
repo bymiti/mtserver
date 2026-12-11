@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/goforgames/gopherserver/internal/contract"
-	"github.com/goforgames/gopherserver/internal/protocol"
-	"github.com/goforgames/gopherserver/pkg/wire"
+	"github.com/bymiti/mtserver/internal/contract"
+	"github.com/bymiti/mtserver/internal/protocol"
+	"github.com/bymiti/mtserver/pkg/wire"
 )
 
 // ErrUnsendable reports a message that cannot be sent: it does not encode,

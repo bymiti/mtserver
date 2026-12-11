@@ -144,7 +144,7 @@ be set.
   server with `{player, body}`, `player` being the sender. It may be sent as
   a one-way message too.
 - **Admin broadcasts.** A session becomes an admin by logging in with the
-  token in `GOPHERSERVER_ADMIN_TOKEN`, at least 16 bytes long, and stays one
+  token in `MTSERVER_ADMIN_TOKEN`, at least 16 bytes long, and stays one
   until it ends; an update hands that over to the next core, but a session
   resumed after a core crash logs in again. With no token set, no session
   can. Every live session then gets the message `admin.message` from the

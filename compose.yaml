@@ -1,20 +1,20 @@
 # Postgres and Redis for local development and integration tests only.
 # Production takes both from its environment.
-name: gopherserver-dev
+name: mtserver-dev
 
 services:
   postgres:
     image: postgres:18
     environment:
-      POSTGRES_USER: gopherserver
-      POSTGRES_PASSWORD: gopherserver
-      POSTGRES_DB: gopherserver
+      POSTGRES_USER: mtserver
+      POSTGRES_PASSWORD: mtserver
+      POSTGRES_DB: mtserver
     ports:
       - "127.0.0.1:55432:5432"
     volumes:
       - postgres-data:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U gopherserver -d gopherserver"]
+      test: ["CMD-SHELL", "pg_isready -U mtserver -d mtserver"]
       interval: 5s
       timeout: 5s
       retries: 10

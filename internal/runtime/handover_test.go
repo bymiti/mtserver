@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforgames/gopherserver/internal/bus"
-	"github.com/goforgames/gopherserver/internal/contract"
-	"github.com/goforgames/gopherserver/internal/registry"
-	"github.com/goforgames/gopherserver/pkg/wire"
+	"github.com/bymiti/mtserver/internal/bus"
+	"github.com/bymiti/mtserver/internal/contract"
+	"github.com/bymiti/mtserver/internal/registry"
+	"github.com/bymiti/mtserver/pkg/wire"
 )
 
 // adoptRuntime returns a runtime on a bus of its own that takes over from

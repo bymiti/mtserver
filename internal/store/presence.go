@@ -9,7 +9,7 @@ import (
 )
 
 // DefaultPresencePrefix starts the Redis key of every player's presence.
-const DefaultPresencePrefix = "gopherserver:presence:"
+const DefaultPresencePrefix = "mtserver:presence:"
 
 // Presence records which players are online and the session each one is
 // connected with. Each entry has a time to live, so a player whose server

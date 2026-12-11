@@ -15,13 +15,13 @@ jobs:
       postgres:
         image: postgres:18
         env:
-          POSTGRES_USER: gopherserver
-          POSTGRES_PASSWORD: gopherserver
-          POSTGRES_DB: gopherserver
+          POSTGRES_USER: mtserver
+          POSTGRES_PASSWORD: mtserver
+          POSTGRES_DB: mtserver
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U gopherserver -d gopherserver"
+          --health-cmd "pg_isready -U mtserver -d mtserver"
           --health-interval 5s --health-timeout 5s --health-retries 10
       redis:
         image: redis:8
@@ -32,8 +32,8 @@ jobs:
           --health-interval 5s --health-timeout 5s --health-retries 10
     env:
       CGO_ENABLED: "0"
-      GOPHERSERVER_TEST_POSTGRES_URL: postgres://gopherserver:gopherserver@localhost:5432/gopherserver?sslmode=disable
-      GOPHERSERVER_TEST_REDIS_URL: redis://localhost:6379/0
+      MTSERVER_TEST_POSTGRES_URL: postgres://mtserver:mtserver@localhost:5432/mtserver?sslmode=disable
+      MTSERVER_TEST_REDIS_URL: redis://localhost:6379/0
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7

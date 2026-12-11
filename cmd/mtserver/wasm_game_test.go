@@ -11,12 +11,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforgames/gopherserver/internal/protocol"
-	"github.com/goforgames/gopherserver/internal/testclient"
+	"github.com/bymiti/mtserver/internal/protocol"
+	"github.com/bymiti/mtserver/internal/testclient"
 )
 
 // Tic-tac-toe as a WASM module, under a name of its own, which the module
-// takes from GOPHERSERVER_GAME_NAME.
+// takes from MTSERVER_GAME_NAME.
 const (
 	wasmGame = 9
 	wasmName = "tictactoe-wasm"
@@ -32,7 +32,7 @@ func buildTicTacToeWASM(t *testing.T, dir string) string {
 	}
 	module := filepath.Join(dir, "tictactoe.wasm")
 	cmd := exec.CommandContext(t.Context(), goTool, "build", "-buildmode=c-shared", "-o", module,
-		"github.com/goforgames/gopherserver/examples/tictactoe/cmd/tictactoe")
+		"github.com/bymiti/mtserver/examples/tictactoe/cmd/tictactoe")
 	cmd.Env = append(os.Environ(), "GOOS=wasip1", "GOARCH=wasm", "CGO_ENABLED=0")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)
@@ -46,10 +46,10 @@ func buildTicTacToeWASM(t *testing.T, dir string) string {
 // at once, each room in its own instance: one ends with a line, the other
 // by forfeit when a player's session ends.
 func TestTicTacToeWASMEndToEnd(t *testing.T) {
-	pgURL := os.Getenv("GOPHERSERVER_TEST_POSTGRES_URL")
-	redisURL := os.Getenv("GOPHERSERVER_TEST_REDIS_URL")
+	pgURL := os.Getenv("MTSERVER_TEST_POSTGRES_URL")
+	redisURL := os.Getenv("MTSERVER_TEST_REDIS_URL")
 	if pgURL == "" || redisURL == "" {
-		t.Skip("GOPHERSERVER_TEST_POSTGRES_URL and GOPHERSERVER_TEST_REDIS_URL must both be set")
+		t.Skip("MTSERVER_TEST_POSTGRES_URL and MTSERVER_TEST_REDIS_URL must both be set")
 	}
 	// Unix socket paths are limited to about 100 bytes, so use a short
 	// directory rather than t.TempDir.

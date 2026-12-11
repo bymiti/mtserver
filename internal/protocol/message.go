@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"unicode/utf8"
 
-	"github.com/goforgames/gopherserver/pkg/wire"
+	"github.com/bymiti/mtserver/pkg/wire"
 )
 
 // Kind is the type of a message.

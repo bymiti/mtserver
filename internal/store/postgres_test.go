@@ -21,7 +21,7 @@ var runID = rand.Text()[:12]
 // when it is not configured. Rows of game are deleted when the test ends.
 func testStore(t *testing.T) (*Store, *pgxpool.Pool) {
 	t.Helper()
-	url := envOrSkip(t, "GOPHERSERVER_TEST_POSTGRES_URL")
+	url := envOrSkip(t, "MTSERVER_TEST_POSTGRES_URL")
 	pool, err := OpenPostgres(testContext(t), url)
 	if err != nil {
 		t.Fatal(err)

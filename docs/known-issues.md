@@ -1,6 +1,6 @@
 # Known issues
 
-Limits of gopherserver as it is built today.
+Limits of mtserver as it is built today.
 
 - **Single node.** One core process serves every client. There is no
   clustering, no room placement across machines, and no failover; a

@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforgames/gopherserver/internal/protocol"
-	"github.com/goforgames/gopherserver/internal/testclient"
+	"github.com/bymiti/mtserver/internal/protocol"
+	"github.com/bymiti/mtserver/internal/testclient"
 )
 
 // TestResumeRightAfterShutdownBye resumes on the next server as soon as the

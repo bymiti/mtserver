@@ -16,11 +16,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforgames/gopherserver/internal/bus"
-	"github.com/goforgames/gopherserver/internal/contract"
-	"github.com/goforgames/gopherserver/internal/protocol"
-	"github.com/goforgames/gopherserver/internal/store"
-	"github.com/goforgames/gopherserver/internal/storeapi"
+	"github.com/bymiti/mtserver/internal/bus"
+	"github.com/bymiti/mtserver/internal/contract"
+	"github.com/bymiti/mtserver/internal/protocol"
+	"github.com/bymiti/mtserver/internal/store"
+	"github.com/bymiti/mtserver/internal/storeapi"
 )
 
 // specFunc returns the spec of the probe game called name, under id.
@@ -350,9 +350,9 @@ func TestWASMStoreNamespace(t *testing.T) {
 // TestWASMStore saves and reads values through the store from a WASM room,
 // which reaches the store through its host.
 func TestWASMStore(t *testing.T) {
-	url := os.Getenv("GOPHERSERVER_TEST_POSTGRES_URL")
+	url := os.Getenv("MTSERVER_TEST_POSTGRES_URL")
 	if url == "" {
-		t.Skip("GOPHERSERVER_TEST_POSTGRES_URL is not set")
+		t.Skip("MTSERVER_TEST_POSTGRES_URL is not set")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()

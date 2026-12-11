@@ -6,9 +6,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/goforgames/gopherserver/internal/protocol"
-	"github.com/goforgames/gopherserver/internal/transport"
-	"github.com/goforgames/gopherserver/pkg/wire"
+	"github.com/bymiti/mtserver/internal/protocol"
+	"github.com/bymiti/mtserver/internal/transport"
+	"github.com/bymiti/mtserver/pkg/wire"
 )
 
 // conn is one client connection. Its reader runs in serveConn's goroutine

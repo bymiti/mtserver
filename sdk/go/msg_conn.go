@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/goforgames/gopherserver/internal/protocol"
-	"github.com/goforgames/gopherserver/pkg/wire"
+	"github.com/bymiti/mtserver/internal/protocol"
+	"github.com/bymiti/mtserver/pkg/wire"
 )
 
 // writeTimeout bounds each write to the core.

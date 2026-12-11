@@ -1,6 +1,6 @@
 # Real-time play
 
-How gopherserver runs real-time games, and how fast it does so.
+How mtserver runs real-time games, and how fast it does so.
 
 ## Ticks
 
@@ -50,9 +50,9 @@ Redis variables from [getting-started.md](getting-started.md#run-the-server):
 mkdir -p /tmp/gs
 go build -o /tmp/gs/arena ./examples/arena/cmd/arena
 GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -o /tmp/gs/arena.wasm ./examples/arena/cmd/arena
-export GOPHERSERVER_STORE_SOCKET=/tmp/gs/store.sock
-export GOPHERSERVER_GAMES='1:arena:spawn:/tmp/gs/arena,2:arena-wasm:wasm:/tmp/gs/arena.wasm'
-go run ./cmd/gopherserver &
+export MTSERVER_STORE_SOCKET=/tmp/gs/store.sock
+export MTSERVER_GAMES='1:arena:spawn:/tmp/gs/arena,2:arena-wasm:wasm:/tmp/gs/arena.wasm'
+go run ./cmd/mtserver &
 
 # Game 1 runs as a game process, game 2 as WASM. -pids takes the core's
 # process ID and, for game 1, the game process's.
@@ -60,7 +60,7 @@ go run ./examples/arena/cmd/arenaload -game 1 -players 200 -room-size 20 -durati
 go run ./examples/arena/cmd/arenaload -game 2 -players 200 -room-size 20 -duration 30s -pids <core>
 ```
 
-`TestArenaUnderLoad` in `cmd/gopherserver` runs a small version of it,
+`TestArenaUnderLoad` in `cmd/mtserver` runs a small version of it,
 40 players for 2 seconds on each runtime, with loose bounds.
 
 ### Results

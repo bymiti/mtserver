@@ -16,14 +16,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforgames/gopherserver/examples/tictactoe"
-	"github.com/goforgames/gopherserver/internal/contract"
-	"github.com/goforgames/gopherserver/internal/protocol"
-	"github.com/goforgames/gopherserver/internal/store"
-	"github.com/goforgames/gopherserver/internal/storeapi"
-	"github.com/goforgames/gopherserver/internal/testclient"
-	"github.com/goforgames/gopherserver/internal/unixsock"
-	sdk "github.com/goforgames/gopherserver/sdk/go"
+	"github.com/bymiti/mtserver/examples/tictactoe"
+	"github.com/bymiti/mtserver/internal/contract"
+	"github.com/bymiti/mtserver/internal/protocol"
+	"github.com/bymiti/mtserver/internal/store"
+	"github.com/bymiti/mtserver/internal/storeapi"
+	"github.com/bymiti/mtserver/internal/testclient"
+	"github.com/bymiti/mtserver/internal/unixsock"
+	sdk "github.com/bymiti/mtserver/sdk/go"
 )
 
 // Game IDs in the end-to-end test.
@@ -45,7 +45,7 @@ func buildTicTacToe(t *testing.T, dir string) string {
 	}
 	bin := filepath.Join(dir, "tictactoe")
 	cmd := exec.CommandContext(t.Context(), goTool, "build", "-o", bin,
-		"github.com/goforgames/gopherserver/examples/tictactoe/cmd/tictactoe")
+		"github.com/bymiti/mtserver/examples/tictactoe/cmd/tictactoe")
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)
@@ -309,10 +309,10 @@ func playStoredMatch(t *testing.T, game uint64, gameName, storeSocket string, ad
 // on the same server and connections, and the killed game comes back for
 // new rooms while the second process runs on untouched.
 func TestTicTacToeEndToEnd(t *testing.T) {
-	pgURL := os.Getenv("GOPHERSERVER_TEST_POSTGRES_URL")
-	redisURL := os.Getenv("GOPHERSERVER_TEST_REDIS_URL")
+	pgURL := os.Getenv("MTSERVER_TEST_POSTGRES_URL")
+	redisURL := os.Getenv("MTSERVER_TEST_REDIS_URL")
 	if pgURL == "" || redisURL == "" {
-		t.Skip("GOPHERSERVER_TEST_POSTGRES_URL and GOPHERSERVER_TEST_REDIS_URL must both be set")
+		t.Skip("MTSERVER_TEST_POSTGRES_URL and MTSERVER_TEST_REDIS_URL must both be set")
 	}
 	// Unix socket paths are limited to about 100 bytes, so use a short
 	// directory rather than t.TempDir.

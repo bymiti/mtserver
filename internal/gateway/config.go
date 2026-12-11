@@ -5,8 +5,8 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/goforgames/gopherserver/internal/bus"
-	"github.com/goforgames/gopherserver/pkg/wire"
+	"github.com/bymiti/mtserver/internal/bus"
+	"github.com/bymiti/mtserver/pkg/wire"
 )
 
 // Defaults for Config fields left at zero.

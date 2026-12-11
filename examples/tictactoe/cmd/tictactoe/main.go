@@ -1,7 +1,7 @@
 //go:build !wasip1
 
 // Command tictactoe runs the tic-tac-toe example as a game process. The
-// server starts it, or attaches to it, through GOPHERSERVER_GAME_SOCKET.
+// server starts it, or attaches to it, through MTSERVER_GAME_SOCKET.
 //
 // The flag -name sets the name the game declares, so one build can run as
 // several games; it defaults to tictactoe. The flag -version sets the game
@@ -13,15 +13,15 @@
 //	GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -o tictactoe.wasm .
 //
 // The module declares the name the server gives it in
-// GOPHERSERVER_GAME_NAME, or tictactoe.
+// MTSERVER_GAME_NAME, or tictactoe.
 package main
 
 import (
 	"flag"
 	"log"
 
-	"github.com/goforgames/gopherserver/examples/tictactoe"
-	sdk "github.com/goforgames/gopherserver/sdk/go"
+	"github.com/bymiti/mtserver/examples/tictactoe"
+	sdk "github.com/bymiti/mtserver/sdk/go"
 )
 
 func main() {

@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/goforgames/gopherserver/internal/contract"
+	"github.com/bymiti/mtserver/internal/contract"
 )
 
 // ErrNotFound reports a key with no value.

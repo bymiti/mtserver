@@ -16,14 +16,14 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/goforgames/gopherserver/internal/contract"
-	"github.com/goforgames/gopherserver/internal/protocol"
-	"github.com/goforgames/gopherserver/internal/unixsock"
+	"github.com/bymiti/mtserver/internal/contract"
+	"github.com/bymiti/mtserver/internal/protocol"
+	"github.com/bymiti/mtserver/internal/unixsock"
 )
 
 // Run serves game as a game process: it listens on the Unix socket named
-// by GOPHERSERVER_GAME_SOCKET, reaches the store through
-// GOPHERSERVER_STORE_SOCKET when set, and returns once SIGINT or SIGTERM
+// by MTSERVER_GAME_SOCKET, reaches the store through
+// MTSERVER_STORE_SOCKET when set, and returns once SIGINT or SIGTERM
 // arrives.
 func Run(game Game) error {
 	path := os.Getenv(contract.EnvGameSocket)

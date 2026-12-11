@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforgames/gopherserver/internal/bus"
-	"github.com/goforgames/gopherserver/internal/contract"
+	"github.com/bymiti/mtserver/internal/bus"
+	"github.com/bymiti/mtserver/internal/contract"
 )
 
 // versionsOf returns the status of game id's versions.

@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforgames/gopherserver/internal/contract"
-	"github.com/goforgames/gopherserver/internal/protocol"
-	"github.com/goforgames/gopherserver/internal/unixsock"
+	"github.com/bymiti/mtserver/internal/contract"
+	"github.com/bymiti/mtserver/internal/protocol"
+	"github.com/bymiti/mtserver/internal/unixsock"
 )
 
 // closing is a room closing with its reason.

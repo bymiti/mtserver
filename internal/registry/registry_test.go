@@ -14,7 +14,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"go.uber.org/goleak"
 
-	"github.com/goforgames/gopherserver/internal/store"
+	"github.com/bymiti/mtserver/internal/store"
 )
 
 func TestMain(m *testing.M) {
@@ -53,9 +53,9 @@ func TestInMemory(t *testing.T) {
 // TestDirectory checks that rooms are listed in the Redis room directory,
 // refreshed before they expire, and removed.
 func TestDirectory(t *testing.T) {
-	url := os.Getenv("GOPHERSERVER_TEST_REDIS_URL")
+	url := os.Getenv("MTSERVER_TEST_REDIS_URL")
 	if url == "" {
-		t.Skip("GOPHERSERVER_TEST_REDIS_URL is not set")
+		t.Skip("MTSERVER_TEST_REDIS_URL is not set")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -63,7 +63,7 @@ func TestDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prefix := "gopherserver:test:" + rand.Text() + ":registry:"
+	prefix := "mtserver:test:" + rand.Text() + ":registry:"
 	t.Cleanup(func() {
 		keys, _ := rdb.Keys(context.Background(), prefix+"*").Result()
 		if len(keys) > 0 {
@@ -160,7 +160,7 @@ func TestDirectoryDoesNotBlock(t *testing.T) {
 		}
 		mu.Unlock()
 	}()
-	r := New(store.NewRoomDirectory(rdb, "gopherserver:test:"+rand.Text()+":registry:"), time.Minute,
+	r := New(store.NewRoomDirectory(rdb, "mtserver:test:"+rand.Text()+":registry:"), time.Minute,
 		slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	ctx, stop := context.WithCancel(t.Context())

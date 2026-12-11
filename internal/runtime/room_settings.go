@@ -7,8 +7,8 @@ import (
 	"reflect"
 	"unicode/utf8"
 
-	"github.com/goforgames/gopherserver/internal/contract"
-	"github.com/goforgames/gopherserver/pkg/wire"
+	"github.com/bymiti/mtserver/internal/contract"
+	"github.com/bymiti/mtserver/pkg/wire"
 )
 
 // Limits on room and user variables. A change event carries at most a

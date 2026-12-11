@@ -12,7 +12,7 @@ import (
 )
 
 // DefaultKeyPrefix starts the Redis key of every session.
-const DefaultKeyPrefix = "gopherserver:session:"
+const DefaultKeyPrefix = "mtserver:session:"
 
 // ErrTokenMismatch reports a session that is unknown, expired, or holds a
 // different token.

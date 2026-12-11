@@ -1,5 +1,5 @@
-// Command gopherserver runs the gopherserver core process. Run as
-// "gopherserver supervise", it runs a core and replaces it with a new one
+// Command mtserver runs the mtserver core process. Run as
+// "mtserver supervise", it runs a core and replaces it with a new one
 // on SIGHUP, without ending client sessions or matches.
 package main
 
@@ -19,13 +19,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
-	"github.com/goforgames/gopherserver/internal/bus"
-	"github.com/goforgames/gopherserver/internal/gateway"
-	"github.com/goforgames/gopherserver/internal/registry"
-	"github.com/goforgames/gopherserver/internal/runtime"
-	"github.com/goforgames/gopherserver/internal/store"
-	"github.com/goforgames/gopherserver/internal/storeapi"
-	"github.com/goforgames/gopherserver/internal/unixsock"
+	"github.com/bymiti/mtserver/internal/bus"
+	"github.com/bymiti/mtserver/internal/gateway"
+	"github.com/bymiti/mtserver/internal/registry"
+	"github.com/bymiti/mtserver/internal/runtime"
+	"github.com/bymiti/mtserver/internal/store"
+	"github.com/bymiti/mtserver/internal/storeapi"
+	"github.com/bymiti/mtserver/internal/unixsock"
 )
 
 func main() {
@@ -37,7 +37,7 @@ func main() {
 		err = runUntilSignal(logger)
 	}
 	if err != nil {
-		logger.Error("gopherserver stopped", "err", err)
+		logger.Error("mtserver stopped", "err", err)
 		os.Exit(1)
 	}
 }
@@ -317,7 +317,7 @@ func (c *core) serve(ctx context.Context, ready func(listening)) (*inherited, er
 		wg.Go(func() { acceptHandovers(ctx, socks.handover, reqs, logger) })
 	}
 
-	logger.Info("gopherserver started", "tcp", l.tcp, "websocket", l.ws, "udp", l.udp,
+	logger.Info("mtserver started", "tcp", l.tcp, "websocket", l.ws, "udp", l.udp,
 		"store_socket", l.storeSocket, "admin", l.admin, "handover", l.handover)
 	if ready != nil {
 		ready(l)
@@ -362,9 +362,9 @@ loop:
 	}
 	switch {
 	case handedOver:
-		logger.Info("gopherserver handed over")
+		logger.Info("mtserver handed over")
 	case next == nil:
-		logger.Info("gopherserver stopped")
+		logger.Info("mtserver stopped")
 	}
 	return next, err
 }

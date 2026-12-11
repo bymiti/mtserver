@@ -10,9 +10,9 @@ import (
 
 	"github.com/tetratelabs/wazero"
 
-	"github.com/goforgames/gopherserver/internal/bus"
-	"github.com/goforgames/gopherserver/internal/registry"
-	"github.com/goforgames/gopherserver/internal/router"
+	"github.com/bymiti/mtserver/internal/bus"
+	"github.com/bymiti/mtserver/internal/registry"
+	"github.com/bymiti/mtserver/internal/router"
 )
 
 // Defaults for Config fields left at zero.
@@ -50,7 +50,7 @@ type Spec struct {
 	Args    []string
 	// Env is added to a started process's environment; for a WASM game it
 	// is each instance's environment. Both also get the game's name in
-	// GOPHERSERVER_GAME_NAME.
+	// MTSERVER_GAME_NAME.
 	Env []string
 	// WASM is the path of the game's WASM module, a WASI reactor that the
 	// runtime runs one instance of per room.

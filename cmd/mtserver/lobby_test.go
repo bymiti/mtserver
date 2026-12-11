@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforgames/gopherserver/internal/contract"
-	"github.com/goforgames/gopherserver/internal/protocol"
-	"github.com/goforgames/gopherserver/internal/testclient"
-	"github.com/goforgames/gopherserver/internal/unixsock"
-	sdk "github.com/goforgames/gopherserver/sdk/go"
+	"github.com/bymiti/mtserver/internal/contract"
+	"github.com/bymiti/mtserver/internal/protocol"
+	"github.com/bymiti/mtserver/internal/testclient"
+	"github.com/bymiti/mtserver/internal/unixsock"
+	sdk "github.com/bymiti/mtserver/sdk/go"
 )
 
 // lobbyGameID is the ID of the lobby test game.
@@ -71,10 +71,10 @@ func (l *lobbyRoom) Closing(string) {}
 // stop when the test ends.
 func startLobbyServer(t *testing.T) testclient.Dial {
 	t.Helper()
-	pgURL := os.Getenv("GOPHERSERVER_TEST_POSTGRES_URL")
-	redisURL := os.Getenv("GOPHERSERVER_TEST_REDIS_URL")
+	pgURL := os.Getenv("MTSERVER_TEST_POSTGRES_URL")
+	redisURL := os.Getenv("MTSERVER_TEST_REDIS_URL")
 	if pgURL == "" || redisURL == "" {
-		t.Skip("GOPHERSERVER_TEST_POSTGRES_URL and GOPHERSERVER_TEST_REDIS_URL must both be set")
+		t.Skip("MTSERVER_TEST_POSTGRES_URL and MTSERVER_TEST_REDIS_URL must both be set")
 	}
 	dir, err := os.MkdirTemp("", "gs")
 	if err != nil {

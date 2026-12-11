@@ -4,7 +4,7 @@
 > under [What this design does not cover yet](#what-this-design-does-not-cover-yet)
 > and in [known-issues.md](known-issues.md).
 
-gopherserver is a multiplayer game server written in Go. Games plug in and out
+mtserver is a multiplayer game server written in Go. Games plug in and out
 at runtime, written in any language, and the server is updated without
 ending players' sessions or matches.
 
@@ -103,7 +103,7 @@ share one contract:
 - **Store:** a game reads and writes its data through the store API; a game
   process reaches it on its own socket, apart from the game's connection,
   and a WASM module through its own host import, apart from host calls.
-- **Encoding:** messages use gopherserver's own binary encoding
+- **Encoding:** messages use mtserver's own binary encoding
   ([protocol.md](protocol.md)), so an SDK for any language is a thin layer
   over it.
 
@@ -155,7 +155,7 @@ later.
 ### Store API
 
 Game processes reach the store over a Unix socket, set by
-`GOPHERSERVER_STORE_SOCKET`; WASM games send the same requests through the
+`MTSERVER_STORE_SOCKET`; WASM games send the same requests through the
 core, which answers them in process. The socket carries the protocol's frames and
 request, reply and error messages ([protocol.md](protocol.md)) with no
 handshake. Each request is answered once its store call has returned, so the

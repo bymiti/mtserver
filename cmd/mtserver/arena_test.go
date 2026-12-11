@@ -12,15 +12,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforgames/gopherserver/examples/arena/load"
-	"github.com/goforgames/gopherserver/internal/testclient"
+	"github.com/bymiti/mtserver/examples/arena/load"
+	"github.com/bymiti/mtserver/internal/testclient"
 )
 
 // The arena example as a game process and as a WASM module.
 const (
 	arenaProcessGame = 21
 	arenaWASMGame    = 22
-	arenaPackage     = "github.com/goforgames/gopherserver/examples/arena/cmd/arena"
+	arenaPackage     = "github.com/bymiti/mtserver/examples/arena/cmd/arena"
 )
 
 // goBuild builds pkg into out, as a WASM module when wasm is set.
@@ -50,10 +50,10 @@ func goBuild(t *testing.T, out, pkg string, wasm bool) {
 // test, with its numbers, is in docs/real-time.md; this one is small and
 // its bounds loose, so a busy machine does not fail it.
 func TestArenaUnderLoad(t *testing.T) {
-	pgURL := os.Getenv("GOPHERSERVER_TEST_POSTGRES_URL")
-	redisURL := os.Getenv("GOPHERSERVER_TEST_REDIS_URL")
+	pgURL := os.Getenv("MTSERVER_TEST_POSTGRES_URL")
+	redisURL := os.Getenv("MTSERVER_TEST_REDIS_URL")
 	if pgURL == "" || redisURL == "" {
-		t.Skip("GOPHERSERVER_TEST_POSTGRES_URL and GOPHERSERVER_TEST_REDIS_URL must both be set")
+		t.Skip("MTSERVER_TEST_POSTGRES_URL and MTSERVER_TEST_REDIS_URL must both be set")
 	}
 	// Unix socket paths are limited to about 100 bytes, so use a short
 	// directory rather than t.TempDir.

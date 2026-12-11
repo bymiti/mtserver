@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforgames/gopherserver/internal/protocol"
-	"github.com/goforgames/gopherserver/internal/testclient"
-	"github.com/goforgames/gopherserver/internal/transport"
+	"github.com/bymiti/mtserver/internal/protocol"
+	"github.com/bymiti/mtserver/internal/testclient"
+	"github.com/bymiti/mtserver/internal/transport"
 )
 
 // connect opens a session and drops its connection when the test ends.

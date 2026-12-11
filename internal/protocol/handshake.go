@@ -6,7 +6,7 @@ import (
 	"math"
 	"slices"
 
-	"github.com/goforgames/gopherserver/pkg/wire"
+	"github.com/bymiti/mtserver/pkg/wire"
 )
 
 // Version is the protocol version this package speaks.

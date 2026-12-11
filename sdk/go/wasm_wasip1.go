@@ -7,8 +7,8 @@ import (
 	"log/slog"
 	"unsafe"
 
-	"github.com/goforgames/gopherserver/internal/contract"
-	"github.com/goforgames/gopherserver/internal/protocol"
+	"github.com/bymiti/mtserver/internal/contract"
+	"github.com/bymiti/mtserver/internal/protocol"
 )
 
 // A WASM build of a game is a WASI reactor module, built with

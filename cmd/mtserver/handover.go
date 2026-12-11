@@ -12,8 +12,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/goforgames/gopherserver/internal/runtime"
-	"github.com/goforgames/gopherserver/pkg/wire"
+	"github.com/bymiti/mtserver/internal/runtime"
+	"github.com/bymiti/mtserver/pkg/wire"
 )
 
 // A core update hands everything over on the handover socket. The new core

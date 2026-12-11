@@ -9,7 +9,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/goforgames/gopherserver/internal/contract"
+	"github.com/bymiti/mtserver/internal/contract"
 )
 
 // adoptedPoll is how often the runtime checks whether a game process it

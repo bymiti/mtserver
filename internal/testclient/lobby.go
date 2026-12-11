@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/goforgames/gopherserver/internal/contract"
-	"github.com/goforgames/gopherserver/internal/protocol"
+	"github.com/bymiti/mtserver/internal/contract"
+	"github.com/bymiti/mtserver/internal/protocol"
 )
 
 // Server is the target of requests to the server itself.

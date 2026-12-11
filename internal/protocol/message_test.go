@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/goforgames/gopherserver/pkg/wire"
+	"github.com/bymiti/mtserver/pkg/wire"
 )
 
 func mustHex(t testing.TB, s string) []byte {

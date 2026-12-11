@@ -7,8 +7,8 @@ import (
 	"net"
 	"sync"
 
-	"github.com/goforgames/gopherserver/internal/protocol"
-	"github.com/goforgames/gopherserver/internal/transport"
+	"github.com/bymiti/mtserver/internal/protocol"
+	"github.com/bymiti/mtserver/internal/transport"
 )
 
 // Client calls the store API over one Unix socket connection. Calls are

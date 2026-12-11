@@ -1,6 +1,6 @@
 # Game contract
 
-How a game talks to gopherserver, version 1. A game receives events and makes
+How a game talks to mtserver, version 1. A game receives events and makes
 host calls; the Go SDK in `sdk/go` wraps both, and an SDK for another
 language is a thin layer over the messages below.
 
@@ -12,7 +12,7 @@ the same messages.
 ## Connection
 
 - The game process listens on a Unix socket, at the path in
-  `GOPHERSERVER_GAME_SOCKET`, and the core connects to it. The core either
+  `MTSERVER_GAME_SOCKET`, and the core connects to it. The core either
   starts the process itself (spawn) or connects to one that is already
   running (attach); see [Running games](#running-games).
 - The socket carries the protocol's frames and its request, reply, message
@@ -22,7 +22,7 @@ the same messages.
   the room ID). Other messages have no target.
 - A request gets exactly one reply or error. A message gets no answer.
 - The game reaches the store through the core's store API socket, at the
-  path in `GOPHERSERVER_STORE_SOCKET` ([architecture.md](architecture.md#store-api)).
+  path in `MTSERVER_STORE_SOCKET` ([architecture.md](architecture.md#store-api)).
   Its keys live in the namespace of its name.
 
 Players are named by the ID of the client session they play from.
@@ -187,19 +187,19 @@ the describe request, of `size` bytes. It imports from module `gopher`:
 
 ## Running games
 
-`GOPHERSERVER_GAMES` lists the games, comma-separated, each as
+`MTSERVER_GAMES` lists the games, comma-separated, each as
 `id:name:spawn:command`, `id:name:attach:socket` or `id:name:wasm:path`.
-Game processes need `GOPHERSERVER_STORE_SOCKET`.
+Game processes need `MTSERVER_STORE_SOCKET`.
 
-- **spawn** starts `command` with `GOPHERSERVER_GAME_SOCKET` set to
-  `game-<id>.sock` beside the store socket, `GOPHERSERVER_STORE_SOCKET`,
-  and `GOPHERSERVER_GAME_NAME` set to `name`. The core stops the process
+- **spawn** starts `command` with `MTSERVER_GAME_SOCKET` set to
+  `game-<id>.sock` beside the store socket, `MTSERVER_STORE_SOCKET`,
+  and `MTSERVER_GAME_NAME` set to `name`. The core stops the process
   with SIGTERM when it stops. A process an earlier core started and left
   running when it crashed is stopped the same way, once the core finds it
   still listening on the socket, before the core starts the game again.
 - **attach** connects to a game process already listening at `socket`.
   The core leaves it running when it stops.
-- **wasm** runs the WASM module at `path`, with `GOPHERSERVER_GAME_NAME`
+- **wasm** runs the WASM module at `path`, with `MTSERVER_GAME_NAME`
   set to `name` in each instance's environment. A module that does not
   load is tried again with the waits below; until it loads, `room.create`
   gets `internal`. When the core stops, it closes the module's rooms,

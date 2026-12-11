@@ -9,9 +9,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/goforgames/gopherserver/internal/contract"
-	"github.com/goforgames/gopherserver/internal/protocol"
-	"github.com/goforgames/gopherserver/internal/transport"
+	"github.com/bymiti/mtserver/internal/contract"
+	"github.com/bymiti/mtserver/internal/protocol"
+	"github.com/bymiti/mtserver/internal/transport"
 )
 
 // version is one loaded version of a game: a game process the runtime

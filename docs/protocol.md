@@ -1,6 +1,6 @@
 # Protocol
 
-gopherserver's own client protocol, version 1. It has three layers:
+mtserver's own client protocol, version 1. It has three layers:
 
 1. **Frames** split a byte stream into messages.
 2. **Values** encode typed data: null, booleans, integers, floats, strings,

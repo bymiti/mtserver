@@ -20,9 +20,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforgames/gopherserver/internal/protocol"
-	"github.com/goforgames/gopherserver/internal/storeapi"
-	"github.com/goforgames/gopherserver/internal/testclient"
+	"github.com/bymiti/mtserver/internal/protocol"
+	"github.com/bymiti/mtserver/internal/storeapi"
+	"github.com/bymiti/mtserver/internal/testclient"
 )
 
 // adminCall sends an admin API request and returns the status and the
@@ -123,10 +123,10 @@ func finishMatch(t *testing.T, room protocol.Target, ada, bob *ticTacToePlayer) 
 // same connections, and the old version then unloads and its process
 // stops.
 func TestGameVersionUpdate(t *testing.T) {
-	pgURL := os.Getenv("GOPHERSERVER_TEST_POSTGRES_URL")
-	redisURL := os.Getenv("GOPHERSERVER_TEST_REDIS_URL")
+	pgURL := os.Getenv("MTSERVER_TEST_POSTGRES_URL")
+	redisURL := os.Getenv("MTSERVER_TEST_REDIS_URL")
 	if pgURL == "" || redisURL == "" {
-		t.Skip("GOPHERSERVER_TEST_POSTGRES_URL and GOPHERSERVER_TEST_REDIS_URL must both be set")
+		t.Skip("MTSERVER_TEST_POSTGRES_URL and MTSERVER_TEST_REDIS_URL must both be set")
 	}
 	dir, err := os.MkdirTemp("", "gs")
 	if err != nil {
@@ -242,9 +242,9 @@ func TestGameVersionUpdate(t *testing.T) {
 }
 
 // startedLine is the log line a core writes once it serves.
-var startedLine = regexp.MustCompile(`msg="gopherserver started" tcp=(\S+) websocket=(\S+) udp=\S+ store_socket=(\S*) admin=(\S*)`)
+var startedLine = regexp.MustCompile(`msg="mtserver started" tcp=(\S+) websocket=(\S+) udp=\S+ store_socket=(\S*) admin=(\S*)`)
 
-// supervisorProcess is "gopherserver supervise" running as a child
+// supervisorProcess is "mtserver supervise" running as a child
 // process, its output in a file.
 type supervisorProcess struct {
 	cmd  *exec.Cmd
@@ -319,10 +319,10 @@ func (p *ticTacToePlayer) resume() {
 // plays to the end and its result is stored. The admin API carries on
 // at its address, and the core that took over hands over in turn.
 func TestCoreUpdate(t *testing.T) {
-	pgURL := os.Getenv("GOPHERSERVER_TEST_POSTGRES_URL")
-	redisURL := os.Getenv("GOPHERSERVER_TEST_REDIS_URL")
+	pgURL := os.Getenv("MTSERVER_TEST_POSTGRES_URL")
+	redisURL := os.Getenv("MTSERVER_TEST_REDIS_URL")
 	if pgURL == "" || redisURL == "" {
-		t.Skip("GOPHERSERVER_TEST_POSTGRES_URL and GOPHERSERVER_TEST_REDIS_URL must both be set")
+		t.Skip("MTSERVER_TEST_POSTGRES_URL and MTSERVER_TEST_REDIS_URL must both be set")
 	}
 	dir, err := os.MkdirTemp("", "gs")
 	if err != nil {
@@ -343,7 +343,7 @@ func TestCoreUpdate(t *testing.T) {
 
 	var env []string
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "GOPHERSERVER_") {
+		if !strings.HasPrefix(kv, "MTSERVER_") {
 			env = append(env, kv)
 		}
 	}
@@ -386,7 +386,7 @@ func TestCoreUpdate(t *testing.T) {
 		}
 	})
 
-	p.waitLog(t, `msg="gopherserver started"`, 1)
+	p.waitLog(t, `msg="mtserver started"`, 1)
 	m := startedLine.FindStringSubmatch(p.output(t))
 	if m == nil {
 		t.Fatalf("no start line in\n%s", p.output(t))
@@ -525,10 +525,10 @@ func TestCoreUpdate(t *testing.T) {
 // resume their sessions there and play on. A core that comes up next then
 // takes over as usual.
 func TestCoreUpdateFailsAfterFreeze(t *testing.T) {
-	pgURL := os.Getenv("GOPHERSERVER_TEST_POSTGRES_URL")
-	redisURL := os.Getenv("GOPHERSERVER_TEST_REDIS_URL")
+	pgURL := os.Getenv("MTSERVER_TEST_POSTGRES_URL")
+	redisURL := os.Getenv("MTSERVER_TEST_REDIS_URL")
 	if pgURL == "" || redisURL == "" {
-		t.Skip("GOPHERSERVER_TEST_POSTGRES_URL and GOPHERSERVER_TEST_REDIS_URL must both be set")
+		t.Skip("MTSERVER_TEST_POSTGRES_URL and MTSERVER_TEST_REDIS_URL must both be set")
 	}
 	dir, err := os.MkdirTemp("", "gs")
 	if err != nil {

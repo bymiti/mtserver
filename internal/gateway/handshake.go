@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 
-	"github.com/goforgames/gopherserver/internal/protocol"
-	"github.com/goforgames/gopherserver/internal/router"
+	"github.com/bymiti/mtserver/internal/protocol"
+	"github.com/bymiti/mtserver/internal/router"
 )
 
 // dropped is a handshake failure with nothing to tell the client, because

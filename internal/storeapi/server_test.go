@@ -15,10 +15,10 @@ import (
 
 	"go.uber.org/goleak"
 
-	"github.com/goforgames/gopherserver/internal/protocol"
-	"github.com/goforgames/gopherserver/internal/store"
-	"github.com/goforgames/gopherserver/internal/transport"
-	"github.com/goforgames/gopherserver/internal/unixsock"
+	"github.com/bymiti/mtserver/internal/protocol"
+	"github.com/bymiti/mtserver/internal/store"
+	"github.com/bymiti/mtserver/internal/transport"
+	"github.com/bymiti/mtserver/internal/unixsock"
 )
 
 func TestMain(m *testing.M) {
@@ -51,9 +51,9 @@ func socketPath(t *testing.T) string {
 // unique to the test, whose rows are deleted at the end.
 func newTestServer(t *testing.T) (srv *Server, game string) {
 	t.Helper()
-	url := os.Getenv("GOPHERSERVER_TEST_POSTGRES_URL")
+	url := os.Getenv("MTSERVER_TEST_POSTGRES_URL")
 	if url == "" {
-		t.Skip("GOPHERSERVER_TEST_POSTGRES_URL is not set")
+		t.Skip("MTSERVER_TEST_POSTGRES_URL is not set")
 	}
 	pool, err := store.OpenPostgres(testContext(t), url)
 	if err != nil {

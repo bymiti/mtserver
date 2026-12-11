@@ -13,7 +13,7 @@ import (
 
 	"go.uber.org/goleak"
 
-	"github.com/goforgames/gopherserver/internal/runtime"
+	"github.com/bymiti/mtserver/internal/runtime"
 )
 
 func TestMain(m *testing.M) {
@@ -70,10 +70,10 @@ func TestLoadConfigReportsAllMissing(t *testing.T) {
 // TestRunStopsOnCancel starts the server against the test stores and checks
 // that it returns cleanly once its context ends.
 func TestRunStopsOnCancel(t *testing.T) {
-	pgURL := os.Getenv("GOPHERSERVER_TEST_POSTGRES_URL")
-	redisURL := os.Getenv("GOPHERSERVER_TEST_REDIS_URL")
+	pgURL := os.Getenv("MTSERVER_TEST_POSTGRES_URL")
+	redisURL := os.Getenv("MTSERVER_TEST_REDIS_URL")
 	if pgURL == "" || redisURL == "" {
-		t.Skip("GOPHERSERVER_TEST_POSTGRES_URL and GOPHERSERVER_TEST_REDIS_URL must both be set")
+		t.Skip("MTSERVER_TEST_POSTGRES_URL and MTSERVER_TEST_REDIS_URL must both be set")
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())

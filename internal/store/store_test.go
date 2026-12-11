@@ -31,7 +31,7 @@ func testContext(t *testing.T) context.Context {
 }
 
 func TestOpenPostgres(t *testing.T) {
-	url := envOrSkip(t, "GOPHERSERVER_TEST_POSTGRES_URL")
+	url := envOrSkip(t, "MTSERVER_TEST_POSTGRES_URL")
 	ctx := testContext(t)
 
 	pool, err := OpenPostgres(ctx, url)
@@ -50,7 +50,7 @@ func TestOpenPostgres(t *testing.T) {
 }
 
 func TestOpenRedis(t *testing.T) {
-	url := envOrSkip(t, "GOPHERSERVER_TEST_REDIS_URL")
+	url := envOrSkip(t, "MTSERVER_TEST_REDIS_URL")
 	ctx := testContext(t)
 
 	client, err := OpenRedis(ctx, url)
@@ -63,7 +63,7 @@ func TestOpenRedis(t *testing.T) {
 		}
 	})
 
-	key := "gopherserver:test:" + t.Name()
+	key := "mtserver:test:" + t.Name()
 	if err := client.Set(ctx, key, "ok", time.Minute).Err(); err != nil {
 		t.Fatalf("set: %v", err)
 	}

@@ -8,7 +8,7 @@ this page covers how to run both.
 
 A game can run several versions at once. Each version is a game process
 the core starts or attaches to, or a WASM module, as in
-`GOPHERSERVER_GAMES` ([game-contract.md](game-contract.md#running-games)).
+`MTSERVER_GAMES` ([game-contract.md](game-contract.md#running-games)).
 The configured one is version 1.
 
 1. Load the new version. The core starts or connects to it and waits for
@@ -31,9 +31,9 @@ number; the configured one listens at `game-<id>.sock`.
 
 ### Admin API
 
-Versions are managed over HTTP. Set `GOPHERSERVER_ADMIN_ADDR` to a
+Versions are managed over HTTP. Set `MTSERVER_ADMIN_ADDR` to a
 loopback address, such as `127.0.0.1:7310`, to serve the admin API there;
-it needs `GOPHERSERVER_ADMIN_TOKEN`, which each request carries as a bearer
+it needs `MTSERVER_ADMIN_TOKEN`, which each request carries as a bearer
 token. Requests and answers are JSON.
 
 | Request | Body | Answer |
@@ -53,7 +53,7 @@ loading when a handover begins is not handed over: it stops, and the load
 answers 409.
 
 ```sh
-curl -H "Authorization: Bearer $GOPHERSERVER_ADMIN_TOKEN" \
+curl -H "Authorization: Bearer $MTSERVER_ADMIN_TOKEN" \
   -d '{"spawn": "/opt/games/tictactoe-1.1.0"}' \
   http://127.0.0.1:7310/games/1/versions
 ```
@@ -63,11 +63,11 @@ curl -H "Authorization: Bearer $GOPHERSERVER_ADMIN_TOKEN" \
 Run the core under the supervisor, with a handover socket:
 
 ```sh
-export GOPHERSERVER_HANDOVER_SOCKET=/run/gs/handover.sock
-gopherserver supervise
+export MTSERVER_HANDOVER_SOCKET=/run/gs/handover.sock
+mtserver supervise
 ```
 
-The supervisor runs the core, `GOPHERSERVER_CORE_COMMAND` or its own
+The supervisor runs the core, `MTSERVER_CORE_COMMAND` or its own
 program by default, with the same environment. On SIGHUP it starts the
 core command again, which takes over from the running core:
 
@@ -96,7 +96,7 @@ core command again, which takes over from the running core:
 8. Each client resumes its session with its token and carries on in its
    rooms.
 
-The supervisor marks the new core with `GOPHERSERVER_TAKE_OVER=true`; a
+The supervisor marks the new core with `MTSERVER_TAKE_OVER=true`; a
 core started that way by other means takes over the same way.
 
 When the new core fails before the handover, the running core carries on

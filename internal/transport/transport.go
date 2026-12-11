@@ -13,7 +13,7 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/goforgames/gopherserver/pkg/wire"
+	"github.com/bymiti/mtserver/pkg/wire"
 )
 
 // Conn sends and receives frame payloads. One goroutine may read while

@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/goforgames/gopherserver/internal/store"
+	"github.com/bymiti/mtserver/internal/store"
 )
 
 // DefaultTTL is how long a room directory entry lives unless refreshed.

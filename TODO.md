@@ -16,6 +16,10 @@ Decisions and next work, deferred for now.
   hold up a core handover. Option: refuse at once with `rate_limited`, which
   needs a non-blocking reliable publish on the bus.
 
+- [ ] **WASM game ABI names.** Rename the import module `gopher` and the
+  export `gopher_event`, or keep them; renaming breaks every existing WASM
+  game.
+
 ## Next work (pick one)
 
 - [ ] Client SDKs: JS/TS for the web, C# for Unity.

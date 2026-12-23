@@ -3,7 +3,9 @@
 Plays games on an [mtserver](../../README.md) server from a browser or from
 Node 22 and later. It has no dependencies, and it reconnects and resumes the
 session by itself when the connection drops. The package is not on npm yet:
-copy or serve the `src` folder, or install this folder by its path.
+download `mtserver-client-<version>.tgz` from a
+[release](https://github.com/bymiti/mtserver/releases) and run `npm install`
+with its path, or copy or serve the `src` folder.
 
 ## Quick start
 

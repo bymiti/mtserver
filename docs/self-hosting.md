@@ -141,6 +141,7 @@ To restore it, stop the server first with `docker compose stop mtserver`:
 
 ```sh
 docker compose exec -T postgres pg_restore -U mtserver -d mtserver --clean --if-exists < backup.dump
+docker compose start mtserver
 ```
 
 ## Add your own game
@@ -201,6 +202,7 @@ certificate by itself for a host name that points to the machine. `Caddyfile`:
 
 ```
 game.example.com {
+	log
 	reverse_proxy mtserver:7301
 }
 ```
@@ -240,14 +242,18 @@ certificate you provide. `nginx.conf`:
 events {}
 
 stream {
+	log_format connections '$time_iso8601 $remote_addr $status';
+	access_log /dev/stdout connections;
 	limit_conn_zone $binary_remote_addr zone=per_address:10m;
+	resolver 127.0.0.11 valid=5s;
 
 	server {
 		listen 7300 ssl;
 		ssl_certificate     /etc/nginx/tls/fullchain.pem;
 		ssl_certificate_key /etc/nginx/tls/privkey.pem;
 		limit_conn per_address 20;
-		proxy_pass mtserver:7300;
+		set $game_server mtserver:7300;
+		proxy_pass $game_server;
 	}
 }
 ```
@@ -265,6 +271,10 @@ Remove `"7300:7300"` from the server's ports, and add:
       - ./tls:/etc/nginx/tls:ro
 ```
 
+`resolver` is Docker's own DNS server. With it and the variable, nginx looks up
+the server's address again after its container was replaced. Without them it
+keeps using the old address, and does not start while the server is down.
+
 ## Limits per address
 
 The server limits its clients in total ([limits](getting-started.md#limits)),
@@ -275,11 +285,15 @@ firewall:
 - The nginx configuration above does it for TCP: `limit_conn per_address 20`
   refuses the 21st connection from one address at the same time.
 - Caddy has no such limit built in, so for WebSocket use the firewall, or
-  nginx in place of Caddy.
+  nginx in place of Caddy. Ports that Docker publishes go past the usual rules
+  of a firewall on the same machine, `ufw` included; Docker's documentation
+  says [where to put rules](https://docs.docker.com/engine/network/packet-filtering-firewalls/)
+  that apply to them.
 - Players behind one router, or on one mobile network, share an address, so do
   not set the limit too low.
-- Check that the proxy's log shows the clients' own addresses. If Docker
-  replaces them all with one of its own, all players share one limit.
+- Check that the proxy's log, `docker compose logs nginx` or `caddy`, shows the
+  clients' own addresses. Both write a line when a connection ends. If Docker
+  replaces the addresses with one of its own, all players share one limit.
 
 ## The admin API
 
@@ -335,6 +349,10 @@ docker compose up -d --build --wait
 
 This is a full restart. Rooms close with reason `shutdown`, and clients whose
 resume window has not passed resume their session, without their rooms.
+
+If you have set up [updates in place](#update-in-place), put the new version in
+`./core` as well before you start again. The server runs from there, not from
+the image.
 
 ### Update in place
 

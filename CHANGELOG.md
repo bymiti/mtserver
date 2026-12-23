@@ -26,6 +26,7 @@ Games:
 Clients:
 
 - **Message size.** The server accepts messages of up to 64 KiB instead of 1 MiB (`MTSERVER_MAX_FRAME`), and 8 KiB for the first one. The welcome says the limit.
+- **Full servers.** The server takes at most 10,000 connections and 20,000 sessions (`MTSERVER_MAX_CONNS`, `MTSERVER_MAX_SESSIONS`). Past that it closes a new TCP connection, answers a WebSocket upgrade with 503, or a hello with `rate_limited`.
 - **UDP.** A client has to answer `udp.challenge` with `udp.confirm` before it gets `udp.pong`, or state in datagrams. One that does not gets everything over its connection.
 - **Pace.** The server reads at most 100 messages and 256 KiB a second from one connection, with bursts above that.
 - **Unacknowledged messages.** The server sends pings, which a client must answer. One that falls behind misses messages that other clients caused.

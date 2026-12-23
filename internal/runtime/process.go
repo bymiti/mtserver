@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -28,11 +30,36 @@ type process struct {
 	err    error         // why it exited, when known; set before exited is closed
 }
 
-// startProcess starts spec's command with the game's name and the game and
-// store socket paths in its environment. Its output goes to the core's.
+// coreVars are the core's own settings that a game process does not
+// inherit: the ones that hold credentials, and the ones that would make
+// sense only to a core. Every other variable passes on, since the core's
+// environment is where an operator sets what a game reads.
+var coreVars = []string{
+	"MTSERVER_POSTGRES_URL",
+	"MTSERVER_REDIS_URL",
+	"MTSERVER_ADMIN_TOKEN",
+	"MTSERVER_ADMIN_ADDR",
+	"MTSERVER_HANDOVER_SOCKET",
+	"MTSERVER_TAKE_OVER",
+	"MTSERVER_CORE_COMMAND",
+}
+
+// inheritedEnv returns environ, the core's environment, without coreVars.
+// This keeps a game that prints or reports its environment from leaking
+// them. It does not contain a hostile game, which runs as the same user.
+func inheritedEnv(environ []string) []string {
+	return slices.DeleteFunc(environ, func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		return slices.Contains(coreVars, name)
+	})
+}
+
+// startProcess starts spec's command with the core's environment, without
+// the core's own settings, and the game's name and the game and store socket
+// paths. Its output goes to the core's.
 func startProcess(spec Spec, storeSocket string) (*process, error) {
 	cmd := exec.CommandContext(context.Background(), spec.Command, spec.Args...) // stopped by stop, by signal
-	cmd.Env = append(os.Environ(), spec.Env...)
+	cmd.Env = append(inheritedEnv(os.Environ()), spec.Env...)
 	cmd.Env = append(cmd.Env, contract.EnvGameSocket+"="+spec.Socket, contract.EnvGameName+"="+spec.Name)
 	if storeSocket != "" {
 		cmd.Env = append(cmd.Env, contract.EnvStoreSocket+"="+storeSocket)

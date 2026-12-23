@@ -31,7 +31,8 @@ type (
 	}
 	// closeRoom closes the room, telling the game unless its link is
 	// lost. With freeze set it stops the room for a core that takes over
-	// instead, and sends what that core needs on freeze.
+	// instead, and sends what that core needs on freeze, which has room for
+	// it. A room that closes sends nothing.
 	closeRoom struct {
 		reason string
 		lost   bool
@@ -161,7 +162,7 @@ func (r *room) run() {
 	}
 	ticks := r.ticks
 	for {
-		var closing *closeRoom
+		var closing, freezing *closeRoom
 		select {
 		case e := <-r.sub.C():
 			closing = r.client(e, batch)
@@ -175,7 +176,11 @@ func (r *room) run() {
 				}
 				// A lost game wins over any other reason: the game can no
 				// longer be told.
-				if c := r.event(ev); c != nil && (closing == nil || c.lost) {
+				switch c := r.event(ev); {
+				case c == nil:
+				case c.freeze != nil:
+					freezing = c
+				case closing == nil || c.lost:
 					closing = c
 				}
 			}
@@ -186,12 +191,13 @@ func (r *room) run() {
 				r.g.log.Debug("tick to game failed", "room", r.id, "err", err)
 			}
 		}
+		// A room that closes as a freeze reaches it has nothing to hand over.
 		if closing != nil {
-			if closing.freeze != nil {
-				r.freeze(closing.freeze, batch, ticks)
-				return
-			}
 			r.finish(*closing)
+			return
+		}
+		if freezing != nil {
+			r.freeze(freezing.freeze, batch, ticks)
 			return
 		}
 	}

@@ -518,3 +518,61 @@ func TestFreezeKeepsTheOtherRooms(t *testing.T) {
 		t.Fatalf("the room runs in process %v, want %v", got, pid)
 	}
 }
+
+// TestFreezeWhileARoomCloses freezes a runtime while a room is asked to
+// close, just before the freeze reaches it or just after. The room closes
+// as it was asked to, is not handed over, and does not keep the freeze
+// waiting.
+func TestFreezeWhileARoomCloses(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		first bool // the close comes before the freeze
+		lost  bool
+	}{
+		{"close first", true, false},
+		{"freeze first", false, false},
+		{"lost after the freeze", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := startRuntime(t, spawnSpec(socketDir(t), 1, "probe", 0))
+			ada := e.player(t, "ada")
+			id := ada.createRoom(1, nil)
+			pid := int(wantReply(t, ada.request(bus.Room(id), "pid", nil)).(uint64))
+			t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+			g := e.rt.games[0]
+			g.mu.Lock()
+			r := g.rooms[id]
+			g.mu.Unlock()
+			closeIt, reason := func() { r.requestClose("over") }, "over"
+			if tc.lost {
+				closeIt, reason = r.lose, contract.ReasonGameLost
+			}
+
+			// The room's loop is busy while both events arrive, so it takes
+			// them together.
+			ada.ask(bus.Room(id), "sleep", map[string]any{"ms": uint64(500)})
+			eventually(t, "the room to be busy", func() bool { return len(r.sub.C()) == 0 })
+			if tc.first {
+				closeIt()
+			}
+			frozen := make(chan *Handover, 1)
+			go func() { frozen <- e.rt.Freeze(context.Background()) }()
+			if !tc.first {
+				eventually(t, "the freeze to reach the room", func() bool { return r.events.len() == 1 })
+				closeIt()
+			}
+			select {
+			case h := <-frozen:
+				if n := len(h.games[0].rooms); n != 0 {
+					t.Fatalf("%d rooms handed over, want none", n)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("Freeze did not return")
+			}
+			ada.next() // the answer to the request
+			if closed := ada.expect(contract.ClientRoomClosed); !reflect.DeepEqual(closed.Body, map[string]any{"reason": reason}) {
+				t.Fatalf("room closed: %v, want %q", closed.Body, reason)
+			}
+		})
+	}
+}

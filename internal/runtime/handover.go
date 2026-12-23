@@ -138,11 +138,10 @@ func (g *game) freeze() gameState {
 	gs := gameState{id: g.id, name: g.name}
 	for i, r := range rooms {
 		<-r.done
-		if states[i] == nil {
-			continue
-		}
-		if st, ok := <-states[i]; ok {
+		select {
+		case st := <-states[i]:
 			gs.rooms = append(gs.rooms, st)
+		default: // a WASM room, or one that closed instead
 		}
 	}
 	g.work.Wait()
@@ -176,11 +175,10 @@ func (g *game) freeze() gameState {
 
 // freeze stops the room for a handover and sends its state on out. It
 // first handles what clients already sent and the events already queued;
-// a room they close closes as usual, and out is closed instead. So does a
+// a room they close closes as usual, and out gets nothing. So does a
 // room whose game leaves a call unanswered: it closes as lost, and the game
 // is asked nothing more, as each further call could take as long again.
 func (r *room) freeze(out chan<- roomState, batch *tickBatch, ticks uint64) {
-	defer close(out)
 	r.sub.Close()
 	r.silent = false
 	var closing *closeRoom
@@ -254,7 +252,15 @@ rounds:
 		delete(g.rooms, r.id)
 	}
 	g.mu.Unlock()
-	r.g.log.Debug("room frozen for a handover", "room", r.id)
+	// A quick join that came after the last round still wants an answer. No
+	// more come now that the room refuses them.
+	for _, ev := range r.events.take() {
+		if qj, ok := ev.(quickJoin); ok {
+			qj.tried = append(qj.tried, r.id)
+			g.quickJoin(qj)
+		}
+	}
+	g.log.Debug("room frozen for a handover", "room", r.id)
 	out <- st
 }
 

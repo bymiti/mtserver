@@ -18,8 +18,9 @@ const (
 	warnEvery = 10 * time.Second
 )
 
-// Loop accepts connections on ln and passes each to handle, which must not
-// block, until done is closed or ln is. The caller closes done first and ln
+// Loop accepts connections on ln and passes each to handle, until done is
+// closed or ln is. It accepts no other connection while handle runs, so
+// handle returns at once unless connections are to be served one at a time. The caller closes done first and ln
 // after it to stop the loop, which then returns nil. When ln closes while
 // done is open, Loop returns the error, which wraps net.ErrClosed. After
 // any other error it waits, from 5 ms up to a second as errors follow each

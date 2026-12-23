@@ -102,11 +102,10 @@ func wasmReply(m protocol.Message, body any, err error) {
 		}
 		return
 	}
-	out := answerMessage(m, body, err, module.logger)
-	_, err = exchange(hostSend, out)
-	if errors.Is(err, ErrUnsendable) && out.Kind == protocol.KindReply {
+	_, err = exchange(hostSend, answerMessage(m, body, err, module.logger))
+	if errors.Is(err, ErrUnsendable) {
 		module.logger.Error("answer not sent", "event", m.Name, "room", m.Target.ID, "err", err)
-		_, err = exchange(hostSend, tooLargeAnswer(m))
+		_, err = exchange(hostSend, unsendableAnswer(m))
 	}
 	if err != nil {
 		module.logger.Error("answer not sent", "event", m.Name, "err", err)

@@ -8,6 +8,7 @@ import (
 	"github.com/bymiti/mtserver/internal/bus"
 	"github.com/bymiti/mtserver/internal/contract"
 	"github.com/bymiti/mtserver/internal/protocol"
+	"github.com/bymiti/mtserver/pkg/wire"
 )
 
 // Events of the lobby that a room's loop handles.
@@ -264,17 +265,47 @@ func (r *room) summary() map[string]any {
 	}
 }
 
+// Most user variables one room.info reply carries: as much as 256 full
+// sets. A client accepts 1 MiB in one message by default, and one encoded
+// value holds at most wire.MaxValues values. Half of each is left for the
+// members themselves, so the reply still fits with over 10 000 of them.
+const (
+	maxInfoVarsBytes  = 256 * MaxVarsBytes
+	maxInfoVarsValues = 256 * MaxVarsValues
+)
+
 // info describes the room to one of its players: its summary, its game
 // and, under members, each player in the order they joined, with its user
-// variables.
+// variables. Once those no longer fit in one reply, the players left come
+// without them, and vars_omitted says so.
 func (r *room) info() map[string]any {
 	out := r.summary()
 	r.mu.Lock()
 	order := slices.Clone(r.order)
 	r.mu.Unlock()
 	players := make([]any, len(order))
+	bytesLeft, valuesLeft := maxInfoVarsBytes, maxInfoVarsValues
+	omitted := false
+	var buf []byte
 	for i, p := range order {
-		players[i] = map[string]any{"player": p, "vars": varsValue(r.g.rt.userVars(p))}
+		member := map[string]any{"player": p}
+		players[i] = member
+		if omitted {
+			continue
+		}
+		vars := varsValue(r.g.rt.userVars(p))
+		var err error
+		buf, err = wire.AppendValue(buf[:0], vars)
+		bytesLeft -= len(buf)
+		valuesLeft -= countValues(vars)
+		if err != nil || bytesLeft < 0 || valuesLeft < 0 {
+			omitted = true
+			continue
+		}
+		member["vars"] = vars
+	}
+	if omitted {
+		out["vars_omitted"] = true
 	}
 	out["game"] = r.g.id
 	out["members"] = players

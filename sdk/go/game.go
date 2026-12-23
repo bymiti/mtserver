@@ -39,7 +39,9 @@ type Game interface {
 	Info() Info
 	// NewRoom returns the handler for a new room. options is the body of
 	// the client's create request. An error refuses the room, and its
-	// creator gets it.
+	// creator gets it. The room is not open yet: r's host calls, such as
+	// SetVars, SetTimer and Broadcast, fail with ErrNotOpen until the
+	// creator's Join, which comes next.
 	NewRoom(r *Room, options any) (RoomHandler, error)
 }
 

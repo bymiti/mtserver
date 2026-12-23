@@ -83,7 +83,7 @@ func handleEvent(size uint32) {
 			module.cancel = cancel
 			module.room = &roomEvents{
 				game:  module.game,
-				room:  &Room{id: m.Target.ID, host: wasmHost{}, store: &Store{game: module.game.Info().Name, caller: wasmStore{}}, ctx: ctx},
+				room:  newRoom(ctx, m.Target.ID, wasmHost{}, &Store{game: module.game.Info().Name, caller: wasmStore{}}),
 				reply: wasmReply,
 			}
 		}

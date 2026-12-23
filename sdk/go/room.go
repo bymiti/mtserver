@@ -2,7 +2,9 @@ package sdk
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/bymiti/mtserver/internal/contract"
@@ -22,11 +24,45 @@ const callTimeout = 10 * time.Second
 
 // Room is one room of a game, as its handler sees it: its ID and the host
 // calls it can make. Its methods are safe to call from any goroutine.
+//
+// The server opens the room once Game.NewRoom has returned. Until the first
+// call of the room's handler, which is the Join of its creator, only ID,
+// Context, Store and Log work, and the other methods fail with ErrNotOpen.
 type Room struct {
 	id    uint64
 	host  host
 	store *Store
 	ctx   context.Context
+	// opening is set until the room's first event after its creation.
+	opening atomic.Bool
+}
+
+// ErrNotOpen reports a host call made before the server has opened the
+// room, such as one made in Game.NewRoom. Nothing was sent; make the call in
+// the first Join instead.
+var ErrNotOpen = errors.New("sdk: the room is not open before its first Join")
+
+// newRoom returns a room the server has not opened yet.
+func newRoom(ctx context.Context, id uint64, h host, store *Store) *Room {
+	r := &Room{id: id, host: h, store: store, ctx: ctx}
+	r.opening.Store(true)
+	return r
+}
+
+// call makes a host call about the room and returns the answer.
+func (r *Room) call(ctx context.Context, name string, body any) (any, error) {
+	if r.opening.Load() {
+		return nil, ErrNotOpen
+	}
+	return r.host.call(ctx, r.id, name, body)
+}
+
+// notify makes a host call that has no answer.
+func (r *Room) notify(name string, body any) error {
+	if r.opening.Load() {
+		return ErrNotOpen
+	}
+	return r.host.notify(r.id, name, body)
 }
 
 // ID returns the room's ID.
@@ -59,7 +95,7 @@ func (r *Room) Send(player, name string, body any) error {
 	if err := checkName(name); err != nil {
 		return err
 	}
-	return r.host.notify(r.id, contract.Send, map[string]any{"player": player, "name": name, "body": body})
+	return r.notify(contract.Send, map[string]any{"player": player, "name": name, "body": body})
 }
 
 // Broadcast sends a message to every player of the room except the
@@ -72,7 +108,7 @@ func (r *Room) Broadcast(name string, body any, except ...string) error {
 	if len(except) > 0 {
 		args["except"] = contract.StringsValue(except)
 	}
-	return r.host.notify(r.id, contract.Broadcast, args)
+	return r.notify(contract.Broadcast, args)
 }
 
 // SendUnreliable sends a message to one player as Send does, in a
@@ -86,7 +122,7 @@ func (r *Room) SendUnreliable(player, name string, body any) error {
 	if err := checkName(name); err != nil {
 		return err
 	}
-	return r.host.notify(r.id, contract.Send,
+	return r.notify(contract.Send,
 		map[string]any{"player": player, "name": name, "body": body, "unreliable": true})
 }
 
@@ -100,7 +136,7 @@ func (r *Room) BroadcastUnreliable(name string, body any, except ...string) erro
 	if len(except) > 0 {
 		args["except"] = contract.StringsValue(except)
 	}
-	return r.host.notify(r.id, contract.Broadcast, args)
+	return r.notify(contract.Broadcast, args)
 }
 
 // SetTimer sets a one-shot timer that fires after delay, rounded down to
@@ -109,7 +145,7 @@ func (r *Room) BroadcastUnreliable(name string, body any, except ...string) erro
 func (r *Room) SetTimer(name string, delay time.Duration) (uint64, error) {
 	ctx, cancel := context.WithTimeout(r.ctx, callTimeout)
 	defer cancel()
-	body, err := r.host.call(ctx, r.id, contract.SetTimer,
+	body, err := r.call(ctx, contract.SetTimer,
 		map[string]any{"name": name, "delay_ms": uint64(max(delay, 0) / time.Millisecond)})
 	if err != nil {
 		return 0, err
@@ -123,7 +159,7 @@ func (r *Room) SetTimer(name string, delay time.Duration) (uint64, error) {
 func (r *Room) CancelTimer(id uint64) (bool, error) {
 	ctx, cancel := context.WithTimeout(r.ctx, callTimeout)
 	defer cancel()
-	body, err := r.host.call(ctx, r.id, contract.CancelTimer, map[string]any{"timer": id})
+	body, err := r.call(ctx, contract.CancelTimer, map[string]any{"timer": id})
 	if err != nil {
 		return false, err
 	}
@@ -138,13 +174,13 @@ func (r *Room) CancelTimer(id uint64) (bool, error) {
 // values among them, and changes nothing; it logs the refusal, which
 // SetVars does not return.
 func (r *Room) SetVars(vars map[string]any) error {
-	return r.host.notify(r.id, contract.SetRoomVars, map[string]any{"vars": vars})
+	return r.notify(contract.SetRoomVars, map[string]any{"vars": vars})
 }
 
 // Close asks the server to close the room. The handler's Closing runs
 // once the server does.
 func (r *Room) Close(reason string) error {
-	return r.host.notify(r.id, contract.CloseRoom, map[string]any{"reason": reason})
+	return r.notify(contract.CloseRoom, map[string]any{"reason": reason})
 }
 
 // Log writes a line to the server's log, tagged with the game and room.

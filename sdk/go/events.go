@@ -54,6 +54,7 @@ func (re *roomEvents) handle(m protocol.Message) (closed bool) {
 		re.reply(m, nil, &Error{Code: CodeNotFound, Message: "no such room"})
 		return false
 	}
+	re.room.opening.Store(false) // events come only to an open room
 	switch m.Name {
 	case contract.RoomSync:
 		// The events before it are handled, in order, by now.

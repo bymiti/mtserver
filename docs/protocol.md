@@ -210,8 +210,8 @@ These datagrams set the address up. They have no target:
 1. After binding, the client sends `udp.ping`.
 2. The server takes a datagram from an address that is not the confirmed one
    and sends `udp.challenge` there. A challenge has about 60 bytes. The
-   server sends at most one every 250 ms on a binding, and repeats the same
-   value while the address stays the same.
+   server sends a session at most one every 250 ms, also when it binds
+   again, and repeats the same value while the address stays the same.
 3. The client answers every `udp.challenge` with `udp.confirm`, from the
    socket the challenge arrived on. When the value is right and comes from
    the address it was sent to, that address becomes the confirmed one. The

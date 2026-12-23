@@ -472,6 +472,36 @@ func TestUDPSpoofedAddress(t *testing.T) {
 	player.pong()
 }
 
+// TestUDPBindAgainKeepsSpacing binds again and again, sending one datagram
+// from an unconfirmed address for each binding. Together these bindings get
+// no more challenges sent there than one binding would.
+func TestUDPBindAgainKeepsSpacing(t *testing.T) {
+	e := newEnv(t, nil)
+	c := connect(t, testclient.TCP(e.tcp))
+	start := time.Now()
+	var ps []*peer
+	for range 20 {
+		p := e.peers(t, c, 1)[0]
+		p.send(protocol.Target{}, protocol.UDPPing, nil)
+		ps = append(ps, p)
+		time.Sleep(10 * time.Millisecond) // the server reads it before the next bind
+	}
+	most := 1 + int(time.Since(start)/challengeInterval)
+	got := 0
+	for _, p := range ps {
+		if _, _, ok := p.read(20 * time.Millisecond); ok {
+			got++
+		}
+	}
+	if got < 1 || got > most {
+		t.Fatalf("%d challenges for %d bindings, want 1 to %d", got, len(ps), most)
+	}
+
+	// The last binding still gets its address confirmed.
+	last := ps[len(ps)-1]
+	last.confirm(last.challenged())
+}
+
 // TestUDPAddressChange moves a client to a new address, as after a NAT
 // rebinding. State keeps going to the old address until the client confirms
 // the new one, and then goes there alone.

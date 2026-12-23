@@ -14,7 +14,8 @@ import (
 	"github.com/bymiti/mtserver/internal/router"
 )
 
-// challengeInterval is the least time between two challenges of a binding.
+// challengeInterval is the least time between two challenges of a session,
+// also when it binds again.
 const challengeInterval = 250 * time.Millisecond
 
 // udpBinding ties a session to the datagrams it sends and receives over
@@ -213,9 +214,11 @@ func (s *Server) bindUDP(sess *session, m protocol.Message) {
 		return
 	}
 	if old != nil {
-		// Binding again does not win a new allowance.
+		// Binding again does not win a new allowance, nor a challenge
+		// sooner than the old binding would have sent one.
 		old.mu.Lock()
 		ub.pace = old.pace
+		ub.challengedAt = old.challengedAt
 		old.mu.Unlock()
 		delete(s.bindings, old.id)
 	}

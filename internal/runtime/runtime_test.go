@@ -373,3 +373,28 @@ func TestNewRejectsBadSpecs(t *testing.T) {
 	}
 	sub.Close()
 }
+
+// TestStopWithAHungGame stops the runtime while a game process hangs with
+// many requests waiting. The game gets the time of one call for all of
+// them, and then its process is stopped.
+func TestStopWithAHungGame(t *testing.T) {
+	const callTimeout, stopTimeout = time.Second, 500 * time.Millisecond
+	e := startRuntimeWith(t, func(c *Config) { c.CallTimeout, c.StopTimeout = callTimeout, stopTimeout },
+		spawnSpec(socketDir(t), 1, "probe", 0))
+	ada, bob := e.player(t, "ada"), e.player(t, "bob")
+	room := bus.Room(ada.createRoom(1, nil))
+	pid := int(wantReply(t, ada.request(room, "pid", nil)).(uint64))
+	if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	for range 20 {
+		ada.ask(room, "echo", nil)
+		bob.ask(bus.Game(1), contract.ClientQuickJoin, nil)
+	}
+	time.Sleep(100 * time.Millisecond) // the quick joins reach the room
+	start := time.Now()
+	e.stop()
+	if took := time.Since(start); took > callTimeout+stopTimeout+time.Second {
+		t.Fatalf("the stop took %v, want about %v", took, callTimeout+stopTimeout)
+	}
+}

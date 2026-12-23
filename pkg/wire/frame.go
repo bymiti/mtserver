@@ -123,9 +123,10 @@ func inflate(p []byte, maxSize int) ([]byte, error) {
 // FrameReader reads frames from a byte stream such as a TCP connection or a
 // Unix socket. It is not safe for concurrent use.
 type FrameReader struct {
-	r   io.Reader
-	max int
-	hdr [HeaderSize]byte
+	r    io.Reader
+	max  int
+	size int // payload bytes of the last frame, as received
+	hdr  [HeaderSize]byte
 }
 
 // NewFrameReader returns a reader that accepts frames up to maxSize payload
@@ -141,6 +142,10 @@ func (fr *FrameReader) SetMaxSize(n int) { fr.max = clampMax(n) }
 // MaxSize returns the current frame size limit.
 func (fr *FrameReader) MaxSize() int { return fr.max }
 
+// WireSize returns the payload size of the last frame read, as it was on
+// the wire: before decompression, for a compressed frame.
+func (fr *FrameReader) WireSize() int { return fr.size }
+
 // ReadFrame reads the next frame and returns its payload, decompressed if the
 // frame was compressed. It returns io.EOF only when the stream ends cleanly
 // between frames, and io.ErrUnexpectedEOF when it ends inside one. The
@@ -153,7 +158,8 @@ func (fr *FrameReader) ReadFrame() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	p, err := readPayload(fr.r, int(length))
+	fr.size = int(length)
+	p, err := readPayload(fr.r, fr.size)
 	if err != nil {
 		return nil, err
 	}

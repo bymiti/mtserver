@@ -115,7 +115,9 @@ Sent by the core to the game. All but `game.describe`, `game.detach` and
 ## Host calls
 
 Sent by the game to the core. All but `log` need a room target, naming a
-room of this game that is open.
+room of this game that is open. A room opens once the game has answered
+`room.created`, so the first event after that, the creator's
+`player.joined`, is the first during which these calls work.
 
 | Name | Kind | Body | Reply |
 |---|---|---|---|
@@ -196,7 +198,8 @@ as one that saves progress, checks it when the player joins:
 
 A WASM game can do this too, although it has no network: verifying a signature
 needs only the token, a clock, which the instance has, and the public key,
-which can be built into the module or set in its environment.
+which has to be built into the module, as an instance's environment holds only
+the game's name.
 
 ## WASM modules
 
@@ -307,6 +310,15 @@ over with it. When no core attaches within 60 s, or the next connection
 sends anything but `game.attach` after `game.describe`, the game drops
 the rooms it kept. A connection that closes without `game.detach` ends the
 game's rooms as before.
+
+A host call about a room is lost when the game sends it after its last answer
+to `room.sync` and before the new core has the answer to `game.attach`: a
+message without a trace but a line in the core's log, a request with
+`not_found`. That happens to what the game sends on its own, such as from a
+background task, not to what it sends while it handles an event. While another
+room of the game hangs, this lasts up to 15 s.
+A game that sends on its own holds such calls back from its answer to
+`room.sync` until the next event about the room, or repeats what matters.
 
 The old core gives all games together 15 s for the first two steps. A room
 whose game does not answer `room.sync`, or another request about the room,

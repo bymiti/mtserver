@@ -29,8 +29,19 @@ type conn struct {
 	// unconfirmed is the token sent in a resumed reply, until the client's
 	// first message shows it arrived. Only the reader uses it.
 	unconfirmed []byte
-	// pace slows down a client that sends too fast. Only the reader uses it.
-	pace pacer
+	// pace slows down a client that sends too fast. Only the reader uses
+	// it, as do the callbacks for WebSocket control frames, which run
+	// inside its reads.
+	pace *pacer
+	// excess bounds the messages refused by readLoop instead of waiting for
+	// pace. Only the reader uses it.
+	excess pacer
+	// overSince is when the client last went over its pace, or zero once it
+	// has slowed down again. Only the reader uses it.
+	overSince time.Time
+	// refusedAt is when the client was last told that one-way messages
+	// were refused. Only the reader uses it.
+	refusedAt time.Time
 
 	wakeC      chan struct{}
 	writerDone chan struct{}
@@ -50,13 +61,14 @@ func (f *fatal) Error() string { return string(f.code) + ": " + f.text }
 
 func fail(code protocol.Code, text string) *fatal { return &fatal{code: code, text: text} }
 
-// serveConn runs one connection from handshake to close.
-func (s *Server) serveConn(t transport.Conn) {
+// serveConn runs one connection from handshake to close, holding its client
+// to pace.
+func (s *Server) serveConn(t transport.Conn, pace *pacer) {
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &conn{
 		srv: s, t: t, ctx: ctx, cancel: cancel,
 		wakeC: make(chan struct{}, 1), writerDone: make(chan struct{}),
-		pace: s.cfg.newPacer(),
+		pace: pace, excess: s.cfg.newExcessPacer(),
 	}
 	if !s.addConn(c) {
 		c.kill()
@@ -224,7 +236,10 @@ func (c *conn) writeFatalNow(f *fatal) {
 }
 
 // read waits for the next message, for at most the read timeout, and
-// returns it with its size in bytes.
+// returns it with what it costs of the byte rate: its size on the wire or
+// after decompression, whichever is larger. The wire size counts because a
+// compressed payload can be large and hold next to nothing, yet take long
+// to decompress.
 func (c *conn) read() (protocol.Message, int, error) {
 	ctx, cancel := context.WithTimeout(c.ctx, c.srv.cfg.readTimeout())
 	defer cancel()
@@ -236,7 +251,7 @@ func (c *conn) read() (protocol.Message, int, error) {
 	if err != nil {
 		return protocol.Message{}, 0, fail(protocol.CodeBadFrame, err.Error())
 	}
-	return m, len(p), nil
+	return m, max(len(p), c.t.WireSize()), nil
 }
 
 // readError turns a transport error into a fatal error when the client sent
@@ -265,8 +280,18 @@ func (c *conn) readLoop(sess *session) *fatal {
 		}
 		// A client over its rate waits here, before its message is counted,
 		// so none is lost: one still waiting when the connection closes is
-		// sent again after a resume.
-		if !pause(c.ctx, c.pace.take(time.Now(), size)) {
+		// sent again after a resume. But its acknowledgements wait in the
+		// same line. When the session suffers from that, and the client has
+		// been over its rate for more than a moment, the server refuses what
+		// is in front of them instead of waiting.
+		now := time.Now()
+		wait := c.pace.take(now, size)
+		refuse := c.overLong(now, wait) && isSessionKind(m.Kind) && sess.starved(c)
+		if refuse {
+			c.pace.giveBack(size)
+			wait = c.excess.take(now, size)
+		}
+		if !pause(c.ctx, wait) {
 			return nil
 		}
 		if c.unconfirmed != nil {
@@ -276,16 +301,69 @@ func (c *conn) readLoop(sess *session) *fatal {
 		if sess.touchDue(time.Now()) {
 			c.srv.touchToken(sess.id, c.srv.cfg.attachedTTL())
 		}
-		done, f := c.handle(sess, m)
+		done, f := c.handle(sess, m, refuse)
 		if f != nil || done {
 			return f
 		}
 	}
 }
 
-// handle acts on one message from the client. done means the connection
-// ends without an error.
-func (c *conn) handle(sess *session, m protocol.Message) (done bool, f *fatal) {
+// refuseAfter is how long a client may stay over its pace before its
+// messages can be refused. A burst a little over the allowance takes less
+// and only waits, even from a client that is behind for another reason, such
+// as one that has just resumed.
+const refuseAfter = time.Second
+
+// overLong notes whether the message that has to wait for wait is over the
+// client's pace, and reports whether it is and the client has been over for
+// refuseAfter. Single messages that find room in between do not show that
+// the client slowed down, only an allowance that fills up again does.
+func (c *conn) overLong(now time.Time, wait time.Duration) bool {
+	if wait == 0 {
+		if c.pace.recovered() {
+			c.overSince = time.Time{}
+		}
+		return false
+	}
+	if c.overSince.IsZero() {
+		c.overSince = now
+	}
+	return now.Sub(c.overSince) >= refuseAfter
+}
+
+// isSessionKind reports whether k numbers its messages, unlike heartbeats
+// and the bye.
+func isSessionKind(k protocol.Kind) bool {
+	switch k {
+	case protocol.KindRequest, protocol.KindReply, protocol.KindMessage, protocol.KindError:
+		return true
+	}
+	return false
+}
+
+// refusedEvery is the shortest gap between two errors that tell a client
+// its one-way messages are refused.
+const refusedEvery = time.Second
+
+// refuse answers m, which counts as received, instead of passing it on:
+// each request, and one-way messages at most once a second, since an error
+// for each would add to what the client has to catch up with.
+func (c *conn) refuse(sess *session, m protocol.Message) {
+	e := protocol.ErrorBody{Code: protocol.CodeRateLimited, Text: "messages arrive too fast; some are dropped"}
+	switch m.Kind {
+	case protocol.KindRequest:
+		sess.sendError(m.ID, m.Target, e)
+	case protocol.KindMessage:
+		if now := time.Now(); now.Sub(c.refusedAt) >= refusedEvery {
+			c.refusedAt = now
+			sess.sendError(0, m.Target, e)
+		}
+	}
+}
+
+// handle acts on one message from the client, refusing a session message
+// when refuse is set. done means the connection ends without an error.
+func (c *conn) handle(sess *session, m protocol.Message, refuse bool) (done bool, f *fatal) {
 	switch m.Kind {
 	case protocol.KindPing, protocol.KindPong:
 		hb, err := protocol.ParseHeartbeat(m)
@@ -337,7 +415,11 @@ func (c *conn) handle(sess *session, m protocol.Message) (done bool, f *fatal) {
 		if err != nil {
 			return false, fail(protocol.CodeProtocolViolation, err.Error())
 		}
-		c.route(sess, m)
+		if refuse {
+			c.refuse(sess, m)
+		} else {
+			c.route(sess, m)
+		}
 		return false, nil
 	}
 	return false, fail(protocol.CodeProtocolViolation, m.Kind.String()+" after the handshake")

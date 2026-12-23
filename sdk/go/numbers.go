@@ -5,7 +5,8 @@ import "math"
 // The encoding has a signed and an unsigned integer type and two float
 // types, and a client may use any of them for the same number: JavaScript,
 // for one, sends 3.0 as an integer. These helpers read a number from a
-// message body, options or a stored value whatever its type.
+// message body, options or a stored value: Int and Uint an integer of either
+// integer type, but no float, and Float a number of any type.
 
 // Int returns v as an int64 when it is an integer, of either type, that
 // fits one.

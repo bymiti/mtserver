@@ -139,7 +139,7 @@ func statusFor(err error, otherwise int) int {
 	switch {
 	case errors.Is(err, runtime.ErrNoGame), errors.Is(err, runtime.ErrNoVersion):
 		return http.StatusNotFound
-	case errors.Is(err, runtime.ErrCurrentVersion), errors.Is(err, runtime.ErrClosing):
+	case errors.Is(err, runtime.ErrCurrentVersion), errors.Is(err, runtime.ErrVersionLoading), errors.Is(err, runtime.ErrClosing):
 		return http.StatusConflict
 	}
 	return otherwise

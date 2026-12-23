@@ -56,11 +56,14 @@ type Config struct {
 	// rate_limited; a resume never is.
 	MaxSessions int
 	// MessageRate is how many frames a second a client may send on one
-	// connection, with a burst of twice that. The server reads a faster
-	// client more slowly and loses none of its messages. A UDP binding has
-	// the same allowance of its own, and datagrams past it are dropped.
+	// connection, with a burst of twice that. WebSocket pings and pongs
+	// count too. The server reads a faster client more slowly. Only when the
+	// client stays over the rate and its acknowledgements come so late that
+	// its session suffers does it refuse messages, with rate_limited. A UDP binding has the same
+	// allowance of its own, and datagrams past it are dropped.
 	MessageRate int
-	// ByteRate is the same for payload bytes, counted after decompression,
+	// ByteRate is the same for payload bytes, counted before or after
+	// decompression, whichever is more,
 	// with a burst of four times that, or one MaxFrame if that is more.
 	ByteRate int
 	// Heartbeat is the longest gap between client pings. A client silent
@@ -85,7 +88,7 @@ type Config struct {
 	ReplayBytes int
 	// ReplayMemory is the most payload bytes all sessions together keep
 	// unacknowledged. Past it, the server ends the sessions that hold the
-	// most, those without a connection first, until a tenth of it is free.
+	// most until a tenth of it is free.
 	ReplayMemory int
 	// BusyWait is how long a client's message waits for a room or game with
 	// no space left for it, before it is answered with rate_limited. When

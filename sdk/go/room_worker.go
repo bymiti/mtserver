@@ -109,7 +109,7 @@ var errGameFailed = &Error{Code: CodeInternal, Message: "the game failed"}
 
 func (h *gameHost) newWorker(id uint64) *roomWorker {
 	ctx, cancel := context.WithCancel(context.Background())
-	room := &Room{id: id, host: h, store: h.store, ctx: ctx}
+	room := newRoom(ctx, id, h, h.store)
 	w := &roomWorker{
 		h:      h,
 		room:   room,

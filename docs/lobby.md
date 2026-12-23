@@ -169,7 +169,9 @@ quick join alike; past that, the request gets `rate_limited` without
 ### Filters
 
 A filter map names variables and the values they must hold. A null value
-means the variable must not be set.
+means the variable must not be set. The limits on a set of
+[variables](#variables), 32 names and 2048 bytes among them, hold for a filter
+map too; one past them gets `bad_request`.
 
 Values match when they have the same type and are equal, with one exception:
 an int and a uint of the same value match, at the top and inside arrays and

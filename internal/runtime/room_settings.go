@@ -174,7 +174,8 @@ func depthOf(v any) int {
 }
 
 // parseFilters reads a filter map: variable names and the values they must
-// hold, null meaning the variable must not be set.
+// hold, null meaning the variable must not be set. It has the limits of a
+// variable set, as every room of the game is compared with it.
 func parseFilters(v any) (map[string]any, error) {
 	if v == nil {
 		return nil, nil
@@ -182,6 +183,12 @@ func parseFilters(v any) (map[string]any, error) {
 	m, ok := v.(map[string]any)
 	if !ok {
 		return nil, errors.New(`"filters" is not a map`)
+	}
+	if len(m) > MaxVars {
+		return nil, fmt.Errorf(`"filters" names more than %d variables`, MaxVars)
+	}
+	if err := checkVarsSize(m); err != nil {
+		return nil, fmt.Errorf(`"filters": %w`, err)
 	}
 	return m, nil
 }

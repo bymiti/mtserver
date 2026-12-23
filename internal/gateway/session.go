@@ -67,6 +67,7 @@ type session struct {
 	expiry    *time.Timer
 	ended     bool
 	pinged    bool        // the server's ping has had no answer yet
+	dropped   bool        // a message was dropped since the last acknowledgement
 	udp       *udpBinding // the session's datagram binding, if any
 }
 
@@ -84,11 +85,18 @@ type session struct {
 func (s *session) pump() {
 	defer close(s.pumpDone)
 	for e := range s.sub.C() {
-		if e.Unreliable && (s.sendUnreliable(e.Message) || s.behind()) {
-			continue
+		if e.Unreliable {
+			if s.sendUnreliable(e.Message) {
+				continue
+			}
+			if s.behind() {
+				s.noteDropped()
+				continue
+			}
 		}
 		relay := isRelay(e.Message)
 		if relay && s.overHalf() {
+			s.noteDropped()
 			s.srv.cfg.Logger.Debug("dropping a message from another client: the session is behind",
 				"session", s.id, "from", e.From, "name", e.Message.Name)
 			continue
@@ -237,7 +245,7 @@ func (s *session) touchDue(now time.Time) bool {
 func (s *session) ack(lastReceived uint64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.pinged = false
+	s.pinged, s.dropped = false, false
 	return s.ackLocked(lastReceived)
 }
 
@@ -323,7 +331,7 @@ func (s *session) attach(c *conn, lastReceived uint64, writeMax int) (*conn, uin
 	}
 	old := s.conn
 	s.conn = c
-	s.pinged = false
+	s.pinged, s.dropped = false, false
 	s.writeMax = writeMax
 	s.lastTouch = time.Now() // the handshake has just set the token's time to live
 	return old, s.lastRecv, nil

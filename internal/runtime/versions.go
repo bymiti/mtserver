@@ -17,6 +17,7 @@ var (
 	ErrNoGame         = errors.New("runtime: no such game")
 	ErrNoVersion      = errors.New("runtime: no such game version")
 	ErrCurrentVersion = errors.New("runtime: the version is the game's current one")
+	ErrVersionLoading = errors.New("runtime: the version is still loading")
 	ErrClosing        = errors.New("runtime: the game is shutting down")
 )
 
@@ -176,7 +177,8 @@ func (rt *Runtime) LoadVersion(ctx context.Context, id uint64, spec Spec) (Versi
 
 // UnloadVersion unloads version n of game id now: its rooms close,
 // telling the game, and then the version stops. The current version
-// cannot be unloaded; load another to replace it.
+// cannot be unloaded; load another to replace it. Nor can one that
+// LoadVersion is still loading, as it is about to become the current one.
 func (rt *Runtime) UnloadVersion(ctx context.Context, id, n uint64) error {
 	g := rt.game(id)
 	if g == nil {
@@ -196,6 +198,10 @@ func (rt *Runtime) UnloadVersion(ctx context.Context, id, n uint64) error {
 	if v == g.current {
 		g.mu.Unlock()
 		return ErrCurrentVersion
+	}
+	if v.loading {
+		g.mu.Unlock()
+		return ErrVersionLoading
 	}
 	v.draining = true
 	var rooms []*room

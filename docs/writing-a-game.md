@@ -173,8 +173,10 @@ const { room, joined } = await client.createRoom(1, { options: { goal: 5 } });
 console.log(joined); // { goal: 5, total: 0 }
 room.on('message', ({ name, body }) => console.log(name, body));
 room.on('closed', ({ reason }) => console.log('closed:', reason));
+const closed = new Promise((resolve) => room.on('closed', resolve));
 await room.request('add', { n: 2 });
-await room.request('add', { n: 3 }); // closed: goal reached
+await room.request('add', { n: 3 });
+await closed; // closed: goal reached
 client.close();
 ```
 
@@ -200,9 +202,9 @@ one, and what a game may send or store, is:
   the client as the `internal` error "the game's answer could not be sent; see
   the game's log", and the log names the cause.
 - **Numbers.** A client may send the same number as a signed integer, an
-  unsigned integer or a float; JavaScript sends 3.0 as an integer. `sdk.Int`,
-  `sdk.Uint` and `sdk.Float` read a number whichever it is, and report whether
-  it was one.
+  unsigned integer or a float; JavaScript sends 3.0 as an integer. `sdk.Int`
+  and `sdk.Uint` read an integer of either type and refuse a float, even 3.0.
+  `sdk.Float` reads a number of any type. Each reports whether it could.
 - **Check what clients send.** Use the two-value form of a type assertion,
   `args, ok := body.(map[string]any)`. The one-value form panics when a client
   sends something else.
@@ -212,6 +214,13 @@ one, and what a game may send or store, is:
 - `Room` offers the host calls: `Send`, `Broadcast`, their unreliable
   forms, `SetTimer`, `CancelTimer`, `SetVars`, `Close`, `Log`, and `Store`
   for the store API.
+- **Host calls work from the first `Join` on**, which is the creator's. In
+  `NewRoom` the room is not open yet, so all but `Log` and `Store` fail with
+  `sdk.ErrNotOpen`. Set the room's first variables and timers in that `Join`.
+- **Make host calls from the handler's methods** where you can. While a new
+  core takes over from a running one, a call from a goroutine of the game's
+  own can be lost although it returned no error
+  ([game-contract.md](game-contract.md#core-updates)).
 - The names of messages to players must not start with `room.` or `user.`,
   which are the server's; sending one fails with a `bad_request` error.
 - `Join` gets the ID of an anonymous session and the body the client joined
@@ -235,6 +244,13 @@ For state that changes all the time:
   this one. The server drops such a message for a client that cannot keep up
   ([real-time.md](real-time.md#udp));
 - keep the reliable forms for what every client must get, such as a result.
+
+The other direction has a limit too. The server takes 100 messages a second
+from a client, with short bursts above that, and slows down one that sends
+more, until it refuses messages
+([protocol.md](protocol.md#limits-on-a-client)). Have the client combine its
+inputs, for example into one message per tick, rather than send one for every
+mouse move or drawn frame.
 
 ## Saving data
 

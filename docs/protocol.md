@@ -535,13 +535,12 @@ them ([getting-started.md](getting-started.md#limits)).
   the client acknowledges it, up to 4096 messages and 4 MiB of payload. A
   session that goes past either limit ends: a connected client gets a bye with
   reason `overflow`, and one that is away gets `resume_rejected` when it
-  resumes. The server also ends sessions, those that hold the most first and
-  disconnected ones before connected ones, when all sessions together hold
-  over 512 MiB.
+  resumes. The server also ends sessions, those that hold the most first, when
+  all sessions together hold over 512 MiB.
 - **Server pings.** Once 128 messages or 32 KiB are unacknowledged, the server
   sends a ping, and no other until the client has sent a ping or pong. A client
-  that reads what it gets and answers pings stays far from the limits. It may
-  also ping early on its own.
+  that reads what it gets, answers pings and keeps to the pace below stays far
+  from the limits. It may also ping early on its own.
 - **Dropped messages.** A client that falls behind loses some one-way
   messages for good. Messages that other clients caused (`user.message`,
   `room.message`, `room.vars.changed` and `user.vars.changed`) are dropped
@@ -551,10 +550,20 @@ them ([getting-started.md](getting-started.md#limits)).
   Dropped messages take no `id`, so the client sees no gap.
 - **Pace.** A connection may carry 100 frames a second from the client, with
   bursts of 200, and 256 KiB a second, with bursts of 1 MiB. Every frame after
-  the handshake counts, pings included, by its payload size after
-  decompression. The server refuses nothing past that: it reads the
-  connection more slowly, so no message is lost, but all of them, pings
-  included, arrive later.
+  the handshake counts, pings included, by its payload size before or after
+  decompression, whichever is larger. WebSocket's own ping and pong frames
+  count as well. Past that, the server reads the connection more slowly, so
+  all messages, pings included, arrive later.
+- **Refused messages.** A client that stays over the pace also delays its own
+  acknowledgements, which wait behind its messages. Once it has been over the
+  pace for a second, and messages to it are being dropped or it leaves 2048
+  messages or 3.5 MiB unacknowledged, the server stops waiting and refuses the
+  messages that are over the pace, until an acknowledgement arrives. A short
+  burst over the pace only waits. A refused request gets
+  `rate_limited`. For refused one-way messages the client gets one
+  unsolicited `rate_limited` error a second at most. All of them count as
+  received. A client that sends inputs often, such as with every frame it
+  draws, should combine them to stay below 100 messages a second.
 
 ### Bye
 

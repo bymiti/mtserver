@@ -155,6 +155,38 @@ func (p *pacer) take(now time.Time, size int) time.Duration {
 	return wait
 }
 
+// recovered reports whether a quarter of each burst is available again.
+func (p *pacer) recovered() bool {
+	return p.messages.tokens >= p.messages.burst/4 && p.bytes.tokens >= p.bytes.burst/4
+}
+
+// giveBack takes back the charge of one message of size bytes.
+func (p *pacer) giveBack(size int) {
+	p.messages.tokens++
+	p.bytes.tokens += float64(size)
+}
+
+// excessFactor is how many times its rates a client may send while its
+// messages are refused. That is fast enough to reach the acknowledgements
+// waiting behind them before the session's replay buffer fills up, and it
+// still bounds what reading them costs.
+const excessFactor = 10
+
+// newExcessPacer returns the pacer for messages that are refused, and for
+// the bytes of a WebSocket connection.
+func (c Config) newExcessPacer() pacer {
+	c.MessageRate = scaleRate(c.MessageRate)
+	c.ByteRate = scaleRate(c.ByteRate)
+	return c.newPacer()
+}
+
+func scaleRate(rate int) int {
+	if rate > math.MaxInt/excessFactor {
+		return rate
+	}
+	return rate * excessFactor
+}
+
 // allow charges one message of size bytes if there is enough left for it,
 // and reports whether there was.
 func (p *pacer) allow(now time.Time, size int) bool {
@@ -166,6 +198,32 @@ func (p *pacer) allow(now time.Time, size int) bool {
 	p.messages.tokens--
 	p.bytes.tokens -= float64(size)
 	return true
+}
+
+// pacedConn holds the bytes read from a WebSocket connection to a rate,
+// whatever they are. A client can send frames without end that never make
+// up a message, such as empty fragments, so counting messages is not
+// enough.
+type pacedConn struct {
+	net.Conn
+	ctx    context.Context // ends when the connection closes
+	cancel context.CancelFunc
+	bytes  bucket // no limit when its rate is 0; only the reading goroutine uses it
+}
+
+func (c *pacedConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if c.bytes.rate > 0 {
+		c.bytes.fill(time.Now())
+		c.bytes.tokens -= float64(n)
+		pause(c.ctx, c.bytes.debt())
+	}
+	return n, err
+}
+
+func (c *pacedConn) Close() error {
+	c.cancel()
+	return c.Conn.Close()
 }
 
 // pause waits for d and reports true, or false as soon as ctx ends.
@@ -249,6 +307,25 @@ func (s *session) behind() bool {
 		s.holdsLocked(max(1, min(behindMessages, cfg.ReplayLimit/2)), min(behindBytes, cfg.ReplayBytes/2))
 }
 
+// starved reports whether the session suffers because c's client is not
+// acknowledging: messages to it are being dropped, or its replay buffer is
+// filling up. The byte limit leaves room for the answers to large requests
+// that a client sent all at once.
+func (s *session) starved(c *conn) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cfg := &s.srv.cfg
+	return s.conn == c && (s.dropped || s.holdsLocked(max(1, cfg.ReplayLimit/2), cfg.ReplayBytes/8*7))
+}
+
+// noteDropped records that a message was dropped because the client is
+// behind, until it next acknowledges.
+func (s *session) noteDropped() {
+	s.mu.Lock()
+	s.dropped = true
+	s.mu.Unlock()
+}
+
 // overHalf reports whether the session holds more than half of what it may
 // keep unacknowledged.
 func (s *session) overHalf() bool {
@@ -273,9 +350,11 @@ func isRelay(m protocol.Message) bool {
 }
 
 // trimReplay ends sessions while together they hold more than
-// Config.ReplayMemory, those that hold the most first and those without a
-// connection before the others, until a tenth of it is free. Only one
-// goroutine does this at a time; the others go on.
+// Config.ReplayMemory, those that hold the most first, until a tenth of it
+// is free. A client that is away does not end before one that holds more:
+// clients that never acknowledge could otherwise end the sessions of
+// players who are only reconnecting. Only one goroutine does this at a
+// time; the others go on.
 func (s *Server) trimReplay() {
 	limit := int64(s.cfg.ReplayMemory)
 	// The total is checked again after the lock is given up, because a
@@ -328,13 +407,17 @@ func (s *Server) endLargest(target int64) []endedSession {
 		c.sess.mu.Unlock()
 	}
 	slices.SortFunc(all, func(a, b candidate) int {
-		if a.attached != b.attached {
-			if b.attached {
-				return -1
-			}
-			return 1
+		if c := cmp.Compare(b.held, a.held); c != 0 {
+			return c
 		}
-		return cmp.Compare(b.held, a.held)
+		// Of two that hold the same, the one without a connection ends.
+		switch {
+		case a.attached == b.attached:
+			return 0
+		case b.attached:
+			return -1
+		}
+		return 1
 	})
 	var ended []endedSession
 	for _, c := range all {

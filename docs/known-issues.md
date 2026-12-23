@@ -16,15 +16,52 @@ Limits of mtserver as it is built today.
   unless it is raised or turned off.
 - **Rooms do not move between versions.** A running room stays on the game
   version it started on until it ends; there is no state migration yet.
+- **No player accounts.** The server has no login. A player is an anonymous
+  session with a random ID, and a new session is a new player. A game that has
+  to know who plays checks a signed token when the player joins
+  ([game-contract.md](game-contract.md#identifying-players)).
 - **Presence is not filled.** The store can map each online player to its
-  session in Redis, but the core does not record players there yet.
+  session in Redis, but that means nothing before there are player accounts,
+  so the core does not record players there.
+- **No TLS.** The server does not encrypt client traffic. Without a proxy that
+  ends TLS in front of it, resume tokens, the keys of UDP bindings, room
+  passwords and `admin.login` tokens can be read on the way. Datagrams are
+  authenticated, but never encrypted
+  ([self-hosting.md](self-hosting.md#tls)).
 - **Nothing is limited per IP address.** The server limits its connections,
   sessions and rooms, the rooms and pace of one client, the size of a
   message, and the memory it keeps for replays and for each WASM room
   ([getting-started.md](getting-started.md#limits)). But one machine may open
   every connection or session the server allows, or fill the rooms from many
   sessions, and lock others out. For a public server, limit connections per
-  address in the firewall or a proxy in front.
+  address in the firewall or a proxy in front
+  ([self-hosting.md](self-hosting.md#limits-per-address)).
+- **The UDP port is announced as it is.** Clients are told the port the server
+  listens on, and send to the host they connected to. There is no setting to
+  announce another port or host, and none to turn UDP off, so UDP must be
+  published on the same port number. Clients that datagrams do not reach play
+  on over their connection.
+- **No metrics.** The server does not export its number of players, rooms or
+  its load. `/healthz` says that it takes clients, and the admin API lists the
+  games with their open rooms.
+- **A hung game process is not detected.** The server starts a game again when
+  its process exits or drops the connection. A process that hangs but stays
+  connected still counts as running, while creating a room fails after 10
+  seconds. Kill the process, and the server starts it again; or load another
+  version and unload the old one
+  ([updates.md](updates.md#admin-api)). A WASM room that hangs is stopped after
+  10 seconds.
+- **The store has no atomic read and write.** Each call stands alone. When two
+  rooms read a value, change it and write it back, one change is lost
+  ([writing-a-game.md](writing-a-game.md#saving-data)). And a game that sends
+  `match.put` again because it got no answer may record the match twice.
+- **The Go SDK has no calls for player records.** The store API has
+  `player.put`, `player.get` and `match.get`, but the SDK offers only `Get`,
+  `Put`, `Delete` and `RecordMatch`. Keep player data under the game's own
+  keys, named by an account the game has verified.
+- **No arguments for games.** The server starts a game process without
+  arguments, so its settings go through the environment, and a game that needs
+  an interpreter needs a wrapper script or program.
 - **Game processes left by a crash are found on Linux only.** A core
   started after a crash stops the game processes the crashed core left
   running by finding them through their sockets, which needs Linux.

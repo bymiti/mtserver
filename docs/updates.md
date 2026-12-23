@@ -169,12 +169,18 @@ running core stops with its container, and there is nothing left to take over
 from. For an update without one, run `mtserver supervise` in the container,
 keep the container and give it the new binary: mount a directory for it, set
 `MTSERVER_CORE_COMMAND` to the binary's path in it, replace the file by
-renaming a new one over it, and send the container SIGHUP:
+renaming a new one over it, and send SIGHUP to the supervisor, which is
+process 1 in the container:
 
 ```sh
-mv ./bin/mtserver.new ./bin/mtserver
-docker kill --signal=HUP <container>
+mv ./core/mtserver.new ./core/mtserver
+docker run --rm --user 65532:65532 --pid container:<container> busybox kill -HUP 1
 ```
+
+`docker kill --signal=HUP` updates the core as well, but Docker then takes the
+container as stopped by hand: its restart policy does not start it again after
+a later crash. [self-hosting.md](self-hosting.md#update-in-place) has every
+step.
 
 The supervisor itself stays at the version the container started with. Games
 that the server starts must be in the container too.

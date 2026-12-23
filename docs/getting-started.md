@@ -1,7 +1,8 @@
 # Getting started
 
 How to run mtserver locally, configure it, run the example games and
-run the tests. Requires Go and Docker.
+run the tests. Requires Go and Docker. To run it for real players, see
+[self-hosting.md](self-hosting.md).
 
 ## Run the server
 
@@ -114,7 +115,8 @@ go run ./examples/arena/cmd/arenaload -game 1 -players 20 -room-size 10 -duratio
 ```
 
 The tic-tac-toe example runs the same way, as a game process the server
-starts:
+starts, and has a page to play it
+[in a browser](../examples/README.md#tic-tac-toe-in-a-browser):
 
 ```sh
 go build -o /tmp/gs/tictactoe ./examples/tictactoe/cmd/tictactoe
@@ -135,6 +137,8 @@ play it as [examples/tictactoe](../examples/tictactoe/tictactoe.go)
 describes. The [JavaScript client](../sdk/js/README.md) does this from a
 browser or Node; any other client speaks the [protocol](protocol.md) over TCP
 or WebSocket.
+
+To make a game of your own, follow [writing-a-game.md](writing-a-game.md).
 
 ## Run the tests
 

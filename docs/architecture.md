@@ -142,12 +142,17 @@ runtimes.
 
 | Store | Holds | Survives a crash |
 |---|---|---|
-| Postgres | Important data: players, inventory, currency, match results, anything a game saves through the store API | Yes. A store write returns only after Postgres commits it |
-| Redis | Session and resume tokens, session state saved across a core restart, the room directory and the room ID counter | Mostly. It holds nothing that cannot be rebuilt or re-created |
+| Postgres | Important data: player records, match results, and what a game saves under its own keys, such as inventory and currency | Yes. A store write returns only after Postgres commits it |
+| Redis | Session and resume tokens, session state saved across a core restart, the room directory and the room ID counter | As far as Redis itself keeps it. Losing it ends the sessions waiting to resume and starts room IDs at 1 again, so it needs persistence and must not evict keys ([self-hosting.md](self-hosting.md#redis)) |
 | Game memory | Live match state | No |
 
 The core applies its Postgres migrations, embedded in the binary, when it
 starts.
+
+A write is safe once the store has answered it, but nothing joins two calls: a
+read followed by a write is not atomic. A game that keeps a balance or an
+inventory lets one room at a time change it
+([writing-a-game.md](writing-a-game.md#saving-data)).
 
 Redis pub/sub or streams are also a candidate for the networked message bus
 later.

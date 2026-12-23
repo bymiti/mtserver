@@ -3,11 +3,13 @@ package main
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"path/filepath"
 	"strconv"
 	"strings"
 
+	"github.com/bymiti/mtserver/internal/gateway"
 	"github.com/bymiti/mtserver/internal/runtime"
 )
 
@@ -33,6 +35,9 @@ const (
 	// envCoreCommand is the core program the supervisor runs; it defaults
 	// to the supervisor's own executable.
 	envCoreCommand = "MTSERVER_CORE_COMMAND"
+	// envLogLevel is the least severe level the core and the supervisor
+	// log.
+	envLogLevel = "MTSERVER_LOG_LEVEL"
 )
 
 // Default listen addresses for client connections.
@@ -135,6 +140,36 @@ func loadConfig(getenv func(string) string) (config, error) {
 		}
 	}
 	return cfg, errors.Join(errs...)
+}
+
+// gatewayConfig returns the gateway's settings. The caller adds what the
+// gateway works with, such as the bus and the session store.
+func (c config) gatewayConfig() gateway.Config {
+	return gateway.Config{WebSocketOrigins: c.wsOrigins}
+}
+
+// runtimeConfig returns the runtime's settings. The caller adds what the
+// runtime works with, such as the bus and the store.
+func (c config) runtimeConfig() runtime.Config {
+	return runtime.Config{StoreSocket: c.storeSocket, AdminToken: c.adminToken}
+}
+
+// logLevel reads the log level through getenv. It is apart from
+// loadConfig because the logger that reports a bad configuration needs it
+// first. An unset level, and one it does not know, give slog.LevelInfo.
+func logLevel(getenv func(string) string) (slog.Level, error) {
+	switch v := getenv(envLogLevel); v {
+	case "debug":
+		return slog.LevelDebug, nil
+	case "", "info":
+		return slog.LevelInfo, nil
+	case "warn":
+		return slog.LevelWarn, nil
+	case "error":
+		return slog.LevelError, nil
+	default:
+		return slog.LevelInfo, fmt.Errorf("%s: %q is not debug, info, warn or error", envLogLevel, v)
+	}
 }
 
 // checkLoopback checks that addr, host:port, names a loopback host, so

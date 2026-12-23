@@ -11,9 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/signal"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -29,24 +27,7 @@ import (
 )
 
 func main() {
-	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	var err error
-	if len(os.Args) > 1 && os.Args[1] == "supervise" {
-		err = superviseUntilSignal(logger)
-	} else {
-		err = runUntilSignal(logger)
-	}
-	if err != nil {
-		logger.Error("mtserver stopped", "err", err)
-		os.Exit(1)
-	}
-}
-
-// runUntilSignal runs the server until SIGINT or SIGTERM.
-func runUntilSignal(logger *slog.Logger) error {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	return run(ctx, os.Getenv, logger, nil)
+	os.Exit(runCLI(os.Args[1:], os.Getenv, os.Stdout, os.Stderr))
 }
 
 // listening says where a started server listens.
@@ -165,23 +146,25 @@ func newCore(ctx context.Context, cfg config, logger *slog.Logger, pg *pgxpool.P
 
 	b := bus.NewLocal()
 	var rt *runtime.Runtime // set below; no session ends before the gateway serves
-	gw, err := gateway.New(gateway.Config{
-		Bus:              b,
-		Sessions:         gateway.NewSessionStore(rdb, ""),
-		Logger:           logger,
-		WebSocketOrigins: cfg.wsOrigins,
-		SessionEnded:     func(id string) { rt.SessionEnded(id) },
-	})
+	gwCfg := cfg.gatewayConfig()
+	gwCfg.Bus = b
+	gwCfg.Sessions = gateway.NewSessionStore(rdb, "")
+	gwCfg.Logger = logger
+	gwCfg.SessionEnded = func(id string) { rt.SessionEnded(id) }
+	gw, err := gateway.New(gwCfg)
 	reg := registry.New(store.NewRoomDirectory(rdb, ""), 0, logger)
 	storeAPI := storeapi.NewServer(store.New(pg), logger)
 	if err == nil {
 		// The runtime comes last: it starts answering at the games' addresses,
 		// which only serve stops.
-		rt, err = runtime.New(runtime.Config{
-			Bus: b, Registry: reg, Logger: logger, StoreSocket: cfg.storeSocket,
-			Store: storeAPI, SessionLive: gw.SessionLive, Sessions: gw.Sessions,
-			AdminToken: cfg.adminToken,
-		}, cfg.games)
+		rtCfg := cfg.runtimeConfig()
+		rtCfg.Bus = b
+		rtCfg.Registry = reg
+		rtCfg.Logger = logger
+		rtCfg.Store = storeAPI
+		rtCfg.SessionLive = gw.SessionLive
+		rtCfg.Sessions = gw.Sessions
+		rt, err = runtime.New(rtCfg, cfg.games)
 	}
 	if err != nil {
 		closeSockets()
@@ -318,7 +301,8 @@ func (c *core) serve(ctx context.Context, ready func(listening)) (*inherited, er
 	}
 
 	logger.Info("mtserver started", "tcp", l.tcp, "websocket", l.ws, "udp", l.udp,
-		"store_socket", l.storeSocket, "admin", l.admin, "handover", l.handover)
+		"store_socket", l.storeSocket, "admin", l.admin, "handover", l.handover,
+		"version", buildVersion())
 	if ready != nil {
 		ready(l)
 	}

@@ -13,11 +13,11 @@ import (
 
 // superviseUntilSignal runs the supervisor until SIGINT or SIGTERM, with
 // SIGHUP updating the core.
-func superviseUntilSignal(logger *slog.Logger) error {
+func superviseUntilSignal(getenv func(string) string, logger *slog.Logger) error {
 	sigs := make(chan os.Signal, 4)
 	signal.Notify(sigs, syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(sigs)
-	return supervise(os.Getenv, os.Environ(), sigs, logger)
+	return supervise(getenv, os.Environ(), sigs, logger)
 }
 
 // supervise runs a core with the environment environ, which configures

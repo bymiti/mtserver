@@ -1,8 +1,8 @@
 package main
 
 import (
+	"bytes"
 	"context"
-	"io"
 	"log/slog"
 	"os"
 	"reflect"
@@ -68,7 +68,7 @@ func TestLoadConfigReportsAllMissing(t *testing.T) {
 }
 
 // TestRunStopsOnCancel starts the server against the test stores and checks
-// that it returns cleanly once its context ends.
+// that it logs its version and returns cleanly once its context ends.
 func TestRunStopsOnCancel(t *testing.T) {
 	pgURL := os.Getenv("MTSERVER_TEST_POSTGRES_URL")
 	redisURL := os.Getenv("MTSERVER_TEST_REDIS_URL")
@@ -77,7 +77,8 @@ func TestRunStopsOnCancel(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	var logged bytes.Buffer // read once run has returned
+	logger := newLogger(&logged, slog.LevelInfo)
 	done := make(chan error, 1)
 	go func() {
 		done <- run(ctx, envMap(map[string]string{
@@ -104,6 +105,11 @@ func TestRunStopsOnCancel(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("run did not return after cancel")
+	}
+	_, started, _ := strings.Cut(logged.String(), `msg="mtserver started"`)
+	started, _, _ = strings.Cut(started, "\n")
+	if !strings.HasSuffix(started, " version="+buildVersion()) {
+		t.Fatalf("the start line does not end with the version %s:\n%s", buildVersion(), logged.String())
 	}
 }
 

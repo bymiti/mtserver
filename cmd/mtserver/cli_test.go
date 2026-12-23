@@ -197,3 +197,20 @@ func TestHealth(t *testing.T) {
 		t.Errorf("a bad address: exit code %d, stderr %q", code, stderr)
 	}
 }
+
+func TestHealthURL(t *testing.T) {
+	for _, tc := range []struct{ addr, want string }{
+		{"", "http://127.0.0.1:7301/healthz"},
+		{":17340", "http://127.0.0.1:17340/healthz"},
+		{"0.0.0.0:17340", "http://127.0.0.1:17340/healthz"},
+		{"[::]:17340", "http://127.0.0.1:17340/healthz"},
+		{"[::1]:17340", "http://[::1]:17340/healthz"},
+		{"192.0.2.1:17340", "http://192.0.2.1:17340/healthz"},
+		// The server can listen on a named port, so it can be asked there.
+		{":http", "http://127.0.0.1:80/healthz"},
+	} {
+		if got, err := healthURL(t.Context(), tc.addr); err != nil || got != tc.want {
+			t.Errorf("healthURL(%q) = %q, %v, want %q", tc.addr, got, err, tc.want)
+		}
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	goruntime "runtime"
 	"runtime/debug"
+	"strconv"
 	"syscall"
 	"time"
 )
@@ -126,23 +127,15 @@ func versionFrom(release string, info *debug.BuildInfo) string {
 }
 
 // checkHealth asks the server listening for WebSocket clients at wsAddr,
-// or at the default address when wsAddr is empty, whether it is up. An
-// address that listens on every interface is asked on the loopback one.
+// as healthURL reads it, whether it is up.
 func checkHealth(ctx context.Context, wsAddr string) error {
-	if wsAddr == "" {
-		wsAddr = defaultWSAddr
-	}
-	host, port, err := net.SplitHostPort(wsAddr)
+	ctx, cancel := context.WithTimeout(ctx, healthTimeout)
+	defer cancel()
+	target, err := healthURL(ctx, wsAddr)
 	if err != nil {
 		return fmt.Errorf("%s: %w", envWSAddr, err)
 	}
-	if ip := net.ParseIP(host); host == "" || ip != nil && ip.IsUnspecified() {
-		host = "127.0.0.1"
-	}
-	ctx, cancel := context.WithTimeout(ctx, healthTimeout)
-	defer cancel()
-	target := url.URL{Scheme: "http", Host: net.JoinHostPort(host, port), Path: "/healthz"}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), http.NoBody)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, http.NoBody)
 	if err != nil {
 		return err
 	}
@@ -161,4 +154,27 @@ func checkHealth(ctx context.Context, wsAddr string) error {
 		return errors.New("the server answered " + resp.Status)
 	}
 	return nil
+}
+
+// healthURL returns the URL to ask for the health of the server that
+// listens at wsAddr, or at the default address when wsAddr is empty. An
+// address that listens on every interface is asked on the loopback one.
+// The port may be a service name, as a listen address allows.
+func healthURL(ctx context.Context, wsAddr string) (string, error) {
+	if wsAddr == "" {
+		wsAddr = defaultWSAddr
+	}
+	host, service, err := net.SplitHostPort(wsAddr)
+	if err != nil {
+		return "", err
+	}
+	port, err := net.DefaultResolver.LookupPort(ctx, "tcp", service)
+	if err != nil {
+		return "", err
+	}
+	if ip := net.ParseIP(host); host == "" || ip != nil && ip.IsUnspecified() {
+		host = "127.0.0.1"
+	}
+	target := url.URL{Scheme: "http", Host: net.JoinHostPort(host, strconv.Itoa(port)), Path: "/healthz"}
+	return target.String(), nil
 }

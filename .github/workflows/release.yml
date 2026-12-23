@@ -6,11 +6,32 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 jobs:
-  image:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  # Finds what would make the release job fail before anything is published.
+  notes:
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the changelog and the client's version
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          .github/scripts/changelog-section.sh "$version"
+          client="$(jq -r .version sdk/js/package.json)"
+          if [ "$client" != "$version" ]; then
+            echo "sdk/js/package.json has version $client, not $version" >&2
+            exit 1
+          fi
+
+  image:
+    needs: [ci, notes]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v7
       - uses: docker/setup-buildx-action@v4
@@ -19,6 +40,8 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      # A prerelease gets only the tag of its full version. It moves neither
+      # the major.minor tag nor latest.
       - id: meta
         uses: docker/metadata-action@v6
         with:
@@ -26,11 +49,32 @@ jobs:
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}}
       - uses: docker/build-push-action@v7
         with:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+
+  release:
+    needs: image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Pack the JavaScript client
+        run: npm pack ./sdk/js --pack-destination "$RUNNER_TEMP"
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          .github/scripts/changelog-section.sh "${GITHUB_REF_NAME#v}" >"$RUNNER_TEMP/notes.md"
+          options=(--verify-tag --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md")
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            options+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" "${options[@]}" "$RUNNER_TEMP"/mtserver-client-*.tgz

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"runtime"
+	"strings"
 	"time"
 
 	sdk "github.com/bymiti/mtserver/sdk/go"
@@ -114,6 +115,21 @@ func (p *room) Message(player, name string, body any) (any, error) {
 		return nil, p.r.BroadcastUnreliable("blasted", "all")
 	case "close":
 		return nil, p.r.Close("asked")
+	case "allocate": // use mb MiB of memory
+		mb, _ := args["mb"].(uint64)
+		b := make([]byte, mb<<20)
+		for i := range b {
+			b[i] = 1
+		}
+		runtime.KeepAlive(b)
+		return nil, nil
+	case "env": // the names of the variables in the game's environment
+		names := []any{}
+		for _, kv := range os.Environ() {
+			name, _, _ := strings.Cut(kv, "=")
+			names = append(names, name)
+		}
+		return names, nil
 	case "log":
 		return nil, p.r.Log(slog.LevelInfo, "hello from the room")
 	case "say":

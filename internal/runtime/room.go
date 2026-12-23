@@ -21,6 +21,9 @@ type (
 		e       bus.Envelope
 		session string
 		body    any // what it joins with
+		// creation holds the room's place under the room limits until the
+		// creator has joined or was refused.
+		creation *creation
 	}
 	// playerGone removes the player of an ended session.
 	playerGone struct{ session string }
@@ -60,7 +63,8 @@ type room struct {
 	sub    bus.Subscription
 	events *queue[any]
 	done   chan struct{} // closed once the loop has returned
-	// release, when set, frees the room's link once the room has closed.
+	// release, when set, frees the room's link once the game has closed the
+	// room.
 	release func()
 	// creator joins first, before the loop takes anything else, so the
 	// creator is the room's first player and owner.
@@ -244,6 +248,7 @@ func (r *room) event(ev any) *closeRoom {
 	switch ev := ev.(type) {
 	case creatorJoin:
 		joined, eb := r.join(ev.session, ev.body)
+		r.g.rt.endCreation(ev.creation)
 		if eb != nil {
 			r.g.rt.replyError(ev.e, *eb)
 			return &closeRoom{reason: contract.ReasonEmpty}
@@ -472,6 +477,11 @@ func (r *room) finish(c closeRoom) {
 	clear(r.timers)
 	players := slices.Sorted(maps.Keys(r.members))
 	r.mu.Unlock()
+	// Another room may open once this one is removed, and telling the
+	// players below may take long, so the room's memory is freed first.
+	if r.release != nil {
+		r.release()
+	}
 	r.g.removeRoom(r)
 
 	closed := protocol.ErrorBody{Code: protocol.CodeNotFound, Text: "the room closed"}
@@ -490,9 +500,6 @@ func (r *room) finish(c closeRoom) {
 	for _, p := range players {
 		r.deliver(p, protocol.Message{Kind: protocol.KindMessage, Name: contract.ClientRoomClosed,
 			Body: map[string]any{"reason": c.reason}})
-	}
-	if r.release != nil {
-		r.release()
 	}
 	r.g.log.Info("room closed", "room", r.id, "reason", c.reason)
 }

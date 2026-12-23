@@ -225,8 +225,11 @@ the describe request, of `size` bytes. It imports from module `mtserver`:
   only its own namespace. Player records, shared by every game, and match
   records read by ID name no game.
 - An instance has WASI's clocks and random source, writes to the core's
-  standard output and error, and has no files or network. Its memory is
-  capped at 256 MiB.
+  standard output and error, and has no files or network.
+- **Memory.** One instance gets at most `MTSERVER_WASM_MEMORY_MB` MiB, 64 by
+  default. A module that needs more to start does not load, and the error in
+  the core's log names the variable. For an instance that asks for more
+  later, `memory.grow` fails, which ends a Go game's room as a failure.
 - **Failure.** An instance that traps, exits, breaks these rules, or is
   still handling an event when the core's call timeout (10 s) passes is
   stopped, whether it is running, sleeping or waiting on a store call. Its
@@ -240,16 +243,28 @@ the describe request, of `size` bytes. It imports from module `mtserver`:
 `id:name:spawn:command`, `id:name:attach:socket` or `id:name:wasm:path`.
 Game processes need `MTSERVER_STORE_SOCKET`.
 
+A game process is trusted code. It runs as the same user as the core, so it
+can reach whatever that user can, the core's files and memory included. Run a
+game you do not trust as a WASM module, which reaches only what the core gives
+it.
+
 - **spawn** starts `command` with `MTSERVER_GAME_SOCKET` set to
   `game-<id>.sock` beside the store socket, `MTSERVER_STORE_SOCKET`,
-  and `MTSERVER_GAME_NAME` set to `name`. The core stops the process
+  and `MTSERVER_GAME_NAME` set to `name`. The process also inherits the
+  core's environment, which is how an operator configures a game, except for
+  these variables: `MTSERVER_POSTGRES_URL`, `MTSERVER_REDIS_URL`,
+  `MTSERVER_ADMIN_TOKEN`, `MTSERVER_ADMIN_ADDR`, `MTSERVER_HANDOVER_SOCKET`,
+  `MTSERVER_TAKE_OVER` and `MTSERVER_CORE_COMMAND`. Leaving them out keeps
+  a game that prints or reports its environment from leaking the core's
+  credentials; it is no barrier against a hostile game. The core stops the process
   with SIGTERM when it stops. A process an earlier core started and left
   running when it crashed is stopped the same way, once the core finds it
   still listening on the socket, before the core starts the game again.
 - **attach** connects to a game process already listening at `socket`.
   The core leaves it running when it stops.
 - **wasm** runs the WASM module at `path`, with `MTSERVER_GAME_NAME`
-  set to `name` in each instance's environment. A module that does not
+  set to `name` in each instance's environment, and nothing of the core's
+  environment. A module that does not
   load is tried again with the waits below; until it loads, `room.create`
   gets `internal`. When the core stops, it closes the module's rooms,
   telling the game.

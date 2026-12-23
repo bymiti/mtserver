@@ -275,7 +275,8 @@ func TestVariableLimits(t *testing.T) {
 	tooDeep := map[string]any{"deep": nested(MaxVarsDepth)}
 	tooMany := map[string]any{"wide": make([]any, MaxVarsValues-1)}
 
-	e := startRuntime(t, spawnSpec(socketDir(t), 1, "probe", 0))
+	// One player fills a page of the room list, past the limit on its rooms.
+	e := startRuntimeWith(t, func(c *Config) { c.MaxRoomsPerSession = -1 }, spawnSpec(socketDir(t), 1, "probe", 0))
 	ada := e.player(t, "ada")
 	room := bus.Room(ada.createRoom(1, nil))
 	for _, vars := range []map[string]any{tooDeep, tooMany} {

@@ -14,16 +14,13 @@ Limits of mtserver as it is built today.
   version it started on until it ends; there is no state migration yet.
 - **Presence is not filled.** The store can map each online player to its
   session in Redis, but the core does not record players there yet.
-- **Limits on clients have gaps.** The server caps its connections and
-  sessions and the memory it keeps for replays, and it paces each connection
-  ([protocol.md](protocol.md#limits-on-a-client)). Lobby events and room
-  creations past the room buffer get `rate_limited` ([lobby.md](lobby.md)), as
-  do one-way messages past what the next tick can carry
-  ([real-time.md](real-time.md)) and messages that a busy room does not take
-  within a second. The limits have no settings yet. Nothing limits how many
-  rooms a client creates over time, and nothing is limited per IP address, so
-  one machine can use up the connections or sessions. Put a proxy or firewall
-  in front for public servers.
+- **Nothing is limited per IP address.** The server limits its connections,
+  sessions and rooms, the rooms and pace of one client, the size of a
+  message, and the memory it keeps for replays and for each WASM room
+  ([getting-started.md](getting-started.md#limits)). But one machine may open
+  every connection or session the server allows, or fill the rooms from many
+  sessions, and lock others out. For a public server, limit connections per
+  address in the firewall or a proxy in front.
 - **Game processes left by a crash are found on Linux only.** A core
   started after a crash stops the game processes the crashed core left
   running by finding them through their sockets, which needs Linux.

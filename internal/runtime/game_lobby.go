@@ -24,11 +24,106 @@ type createSpec struct {
 	options  any
 	settings roomSettings
 	join     any // the body its creator joins with
+	// creation counts the room towards the room limits until its creator
+	// has joined; startCreate sets it.
+	creation *creation
+}
+
+// Which limit refused a room creation, in the details of the rate_limited
+// error.
+const (
+	refusedMaxRooms           = "max_rooms"
+	refusedMaxRoomsPerSession = "max_rooms_per_session"
+)
+
+// creation is a room creation under way. It holds a place under the room
+// limits until its creator is in the room, or the creation has failed.
+type creation struct {
+	session string
+	wasm    bool
+	opened  bool // the room opened, and its loop ends the creation
+}
+
+// reserveLocked takes a place under the room limits for a room that session
+// creates in g, or says which limit leaves none. The caller holds createMu.
+func (rt *Runtime) reserveLocked(g *game, session string) (*creation, *protocol.ErrorBody) {
+	g.mu.Lock()
+	c := &creation{session: session, wasm: g.current != nil && g.current.spec.isWASM()}
+	g.mu.Unlock()
+
+	var rooms, wasmRooms, sessionRooms int
+	for o := range rt.creations {
+		rooms++
+		if o.wasm {
+			wasmRooms++
+		}
+		if o.session == session {
+			sessionRooms++
+		}
+	}
+	// A room whose creation has not ended counts as that creation, so it
+	// counts once, whether or not its creator is in it yet. No one but the
+	// creator can be in it before then.
+	pending := func(r *room) bool {
+		if r.creator == nil {
+			return false
+		}
+		_, ok := rt.creations[r.creator.creation]
+		return ok
+	}
+	for _, hosted := range rt.games {
+		hosted.mu.Lock()
+		for _, r := range hosted.rooms {
+			if pending(r) {
+				continue
+			}
+			rooms++
+			if r.v.spec.isWASM() {
+				wasmRooms++
+			}
+		}
+		hosted.mu.Unlock()
+	}
+	refuse := func(reason, text string) (*creation, *protocol.ErrorBody) {
+		return nil, &protocol.ErrorBody{Code: protocol.CodeRateLimited, Text: text, Details: map[string]any{"reason": reason}}
+	}
+	if rooms >= rt.cfg.MaxRooms || c.wasm && wasmRooms >= rt.cfg.MaxWASMRooms {
+		return refuse(refusedMaxRooms, "the server has too many rooms open")
+	}
+	for _, r := range rt.roomsOf(session) {
+		if !pending(r) {
+			sessionRooms++
+		}
+	}
+	if sessionRooms >= rt.cfg.MaxRoomsPerSession {
+		return refuse(refusedMaxRoomsPerSession, "the session is in too many rooms")
+	}
+	rt.creations[c] = struct{}{}
+	return c, nil
+}
+
+// endCreation gives up the place c holds under the room limits.
+func (rt *Runtime) endCreation(c *creation) {
+	rt.createMu.Lock()
+	delete(rt.creations, c)
+	rt.createMu.Unlock()
 }
 
 // startCreate creates a room for the client that sent e, unless the game
-// is shutting down.
+// is shutting down or a limit on rooms is reached.
 func (g *game) startCreate(e bus.Envelope, c createSpec) {
+	session, ok := e.From.SessionID()
+	if !ok {
+		return
+	}
+	g.rt.createMu.Lock()
+	cr, eb := g.rt.reserveLocked(g, session)
+	g.rt.createMu.Unlock()
+	if eb != nil {
+		g.rt.replyError(e, *eb)
+		return
+	}
+	c.creation = cr
 	g.mu.Lock()
 	closing, busy := g.closing, g.creating >= g.rt.cfg.RoomBuffer
 	if !closing && !busy {
@@ -36,6 +131,9 @@ func (g *game) startCreate(e bus.Envelope, c createSpec) {
 		g.work.Add(1)
 	}
 	g.mu.Unlock()
+	if closing || busy {
+		g.rt.endCreation(cr)
+	}
 	switch {
 	case closing:
 		g.rt.replyError(e, protocol.ErrorBody{Code: protocol.CodeInternal, Text: "the game is shutting down"})
@@ -52,6 +150,9 @@ func (g *game) startCreate(e bus.Envelope, c createSpec) {
 			g.work.Done()
 		}()
 		g.createRoom(e, c)
+		if !cr.opened {
+			g.rt.endCreation(cr)
+		}
 	}()
 }
 

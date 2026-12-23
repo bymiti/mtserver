@@ -290,7 +290,7 @@ func (g *game) createRoom(e bus.Envelope, c createSpec) {
 		return
 	}
 	r := newRoom(g, v, lnk, info, id, sub, c.settings)
-	r.creator = &creatorJoin{e: e, session: session, body: c.join}
+	r.creator = &creatorJoin{e: e, session: session, body: c.join, creation: c.creation}
 	if inst != nil {
 		r.release = inst.close
 	}
@@ -305,7 +305,7 @@ func (g *game) createRoom(e bus.Envelope, c createSpec) {
 	}
 	g.rooms[id] = r
 	g.work.Add(1)
-	opened = true
+	opened, c.creation.opened = true, true
 	g.mu.Unlock()
 	if inst != nil {
 		inst.open(r)

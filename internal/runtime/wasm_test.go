@@ -122,7 +122,7 @@ func warmTestWASMCache(path string) error {
 		return err
 	}
 	ctx := context.Background()
-	engine, err := newWASMEngine(ctx, testWASMCache)
+	engine, err := newWASMEngine(ctx, testWASMCache, DefaultWASMMemoryMB)
 	if err != nil {
 		return err
 	}
@@ -333,6 +333,78 @@ func TestWASMModuleOfAnotherSDK(t *testing.T) {
 		Spec{ID: 1, Name: "old", WASM: path})
 	const want = "the module does not export mtserver_event(i32); rebuild it with the current SDK"
 	eventually(t, "the load to fail", func() bool { return strings.Contains(logs.String(), want) })
+}
+
+// TestWASMMemoryLimit runs modules under a cap on an instance's memory. One
+// that needs more to load, whether it declares the memory or asks for it
+// while it starts, does not load, and the error names the setting. A room
+// that grows past the cap is lost, and the game's other rooms run on.
+func TestWASMMemoryLimit(t *testing.T) {
+	// growing asks for 100 pages, 6.25 MiB, in _initialize and traps when it
+	// does not get them. Its event export does nothing.
+	growing := filepath.Join(socketDir(t), "growing.wasm")
+	module := []byte("\x00asm\x01\x00\x00\x00" + // version 1
+		"\x01\x08\x02\x60\x00\x00\x60\x01\x7f\x00" + // types: () -> () and (i32) -> ()
+		"\x03\x03\x02\x00\x01" + // functions 0 and 1 have those types
+		"\x05\x03\x01\x00\x01" + // one memory of one page, with no maximum
+		"\x07\x20\x02\x0b_initialize\x00\x00\x0emtserver_event\x00\x01" + // export both
+		"\x0a\x13\x02" +
+		"\x0e\x00\x41\xe4\x00\x40\x00\x41\x7f\x46\x04\x40\x00\x0b\x0b" + // if memory.grow(100) == -1 { unreachable }
+		"\x02\x00\x0b")
+	if err := os.WriteFile(growing, module, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// loadError returns why spec's module does not load with a cap of mb.
+	loadError := func(t *testing.T, mb int, spec Spec) string {
+		t.Helper()
+		logs := &lockedBuffer{}
+		e := startRuntimeWith(t, func(c *Config) {
+			c.WASMMemoryMB, c.Logger = mb, slog.New(slog.NewTextHandler(logs, nil))
+		}, spec)
+		const failed = `msg="WASM module did not load"`
+		eventually(t, "the load to fail", func() bool { return strings.Contains(logs.String(), failed) })
+		e.stop()
+		_, line, _ := strings.Cut(logs.String(), failed)
+		line, _, _ = strings.Cut(line, "\n")
+		return line
+	}
+
+	t.Run("declared", func(t *testing.T) {
+		got := loadError(t, 1, wasmSpec(probeWASM(t), 1, "probe", 0))
+		if !strings.Contains(got, "MTSERVER_WASM_MEMORY_MB") || !strings.Contains(got, "needs more memory than the 1 MiB") {
+			t.Fatalf("the load failed with %s", got)
+		}
+	})
+	t.Run("asked for at start", func(t *testing.T) {
+		spec := Spec{ID: 1, Name: "growing", WASM: growing}
+		if got := loadError(t, 6, spec); !strings.Contains(got, "MTSERVER_WASM_MEMORY_MB") || !strings.Contains(got, "6 MiB") {
+			t.Fatalf("the load failed with %s", got)
+		}
+		// With enough memory it starts, and only then fails to describe a game.
+		if got := loadError(t, 7, spec); !strings.Contains(got, "did not answer game.describe") {
+			t.Fatalf("the load failed with %s", got)
+		}
+	})
+	t.Run("asked for by a room", func(t *testing.T) {
+		e := startRuntimeWith(t, func(c *Config) { c.WASMMemoryMB = 32 }, wasmSpec(probeWASM(t), 1, "probe", 0))
+		ada, bob := e.player(t, "ada"), e.player(t, "bob")
+		steady, greedy := bus.Room(ada.createRoom(1, nil)), bus.Room(bob.createRoom(1, nil))
+		mb := func(n uint64) map[string]any { return map[string]any{"mb": n} }
+		wantReply(t, bob.request(greedy, "allocate", mb(8)))
+		wantError(t, bob.request(greedy, "allocate", mb(40)), protocol.CodeInternal)
+		if closed := bob.expect(contract.ClientRoomClosed); !reflect.DeepEqual(closed.Body, map[string]any{"reason": contract.ReasonGameLost}) {
+			t.Fatalf("closed %v", closed.Body)
+		}
+		wantReply(t, ada.request(steady, "allocate", mb(8)))
+	})
+	t.Run("out of range", func(t *testing.T) {
+		e := startRuntime(t)
+		for _, mb := range []int{-1, MaxWASMMemoryMB + 1} {
+			if _, err := New(Config{Bus: e.bus, Registry: e.reg, WASMMemoryMB: mb}, nil); err == nil {
+				t.Errorf("New accepted a cap of %d MiB", mb)
+			}
+		}
+	})
 }
 
 // TestNewRejectsBadWASMSpecs checks the specs of WASM games.

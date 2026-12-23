@@ -41,6 +41,7 @@ go run ./examples/arena/cmd/arenaload -game 1 -players 20 -room-size 10 -duratio
 - [Protocol](docs/protocol.md): what clients speak
 - [Writing a game](docs/writing-a-game.md), in Go or any other language,
   and the [game contract](docs/game-contract.md)
+- [JavaScript client](sdk/js/README.md), for browsers and Node
 - [Lobby](docs/lobby.md): rooms, variables, messaging and matchmaking
 - [Real-time play](docs/real-time.md): ticks, UDP and load test results
 - [Updates](docs/updates.md): game versions and core updates

@@ -47,7 +47,7 @@ Everything is set through environment variables.
 | `MTSERVER_TCP_ADDR` | `:7300` | Address for clients over TCP |
 | `MTSERVER_WS_ADDR` | `:7301` | Address for clients over WebSocket |
 | `MTSERVER_UDP_ADDR` | `:7302` | Address for datagrams beside a session |
-| `MTSERVER_WS_ORIGINS` | empty | Comma-separated host patterns (such as `game.example.com`) whose browser pages may connect from another origin |
+| `MTSERVER_WS_ORIGINS` | empty | Comma-separated host patterns (such as `game.example.com`) whose browser pages may connect from another origin. The port is part of the match, so pages from a local development server need `localhost:*` ([protocol.md](protocol.md#connecting-over-websocket)) |
 | `MTSERVER_STORE_SOCKET` | off | File path of the Unix socket that serves the store API to game processes; game processes need it |
 | `MTSERVER_GAMES` | none | The games to run, comma-separated `id:name:spawn:command`, `id:name:attach:socket` or `id:name:wasm:path` entries ([game-contract.md](game-contract.md#running-games)) |
 | `MTSERVER_ADMIN_TOKEN` | off | A secret of at least 16 bytes: clients that log in with it may send admin broadcasts, and the admin API requires it |
@@ -96,8 +96,9 @@ go run ./cmd/mtserver
 
 Clients then create a room with the request `room.create` to game 1 and
 play it as [examples/tictactoe](../examples/tictactoe/tictactoe.go)
-describes. There is no ready-made tic-tac-toe client; a client speaks the
-[protocol](protocol.md) over TCP or WebSocket.
+describes. The [JavaScript client](../sdk/js/README.md) does this from a
+browser or Node; any other client speaks the [protocol](protocol.md) over TCP
+or WebSocket.
 
 ## Run the tests
 
@@ -109,6 +110,19 @@ export MTSERVER_TEST_POSTGRES_URL="$MTSERVER_POSTGRES_URL"
 export MTSERVER_TEST_REDIS_URL="$MTSERVER_REDIS_URL"
 go test -race ./...
 ```
+
+The JavaScript client has its own checks, which need Node 22 or later:
+
+```sh
+cd sdk/js
+npm ci
+npm run lint
+npm test
+```
+
+Its test against a real server is skipped unless `MTSERVER_TEST_WS_URL` holds
+the WebSocket address of a server that runs the tic-tac-toe example as game 1,
+such as `ws://127.0.0.1:7301`.
 
 CI also runs `go vet`, golangci-lint and govulncheck, and vets and lints
 the SDK and examples as WASM builds (`GOOS=wasip1 GOARCH=wasm`).

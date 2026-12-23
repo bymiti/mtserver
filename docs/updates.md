@@ -63,9 +63,12 @@ curl -H "Authorization: Bearer $MTSERVER_ADMIN_TOKEN" \
 Run the core under the supervisor, with a handover socket:
 
 ```sh
-export MTSERVER_HANDOVER_SOCKET=/run/gs/handover.sock
+export MTSERVER_HANDOVER_SOCKET=/run/mtserver/handover.sock
 mtserver supervise
 ```
+
+The server's user must be able to write to the socket's directory. The
+container image has `/run/mtserver` for this.
 
 The supervisor runs the core, `MTSERVER_CORE_COMMAND` or its own
 program by default, with the same environment. On SIGHUP it starts the

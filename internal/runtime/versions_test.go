@@ -179,7 +179,7 @@ func TestLoadVersionDuringHandover(t *testing.T) {
 	}()
 	eventually(t, "the version to start loading", func() bool { return len(versionsOf(t, e, 1)) == 2 })
 
-	h := e.rt.Freeze()
+	h := e.rt.Freeze(context.Background())
 	select {
 	case err := <-loaded:
 		if !errors.Is(err, ErrClosing) {

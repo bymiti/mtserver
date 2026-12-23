@@ -8,7 +8,10 @@ import (
 )
 
 // stateVersion is the format of saved session state. A server refuses to
-// restore a format it does not know.
+// restore a format it does not know, which ends the session. In a core
+// update that comes too late, once the old core has stopped, so a change
+// here must also raise handoverFormat in cmd/mtserver, which the old core
+// checks before it freezes.
 const stateVersion = 1
 
 // sessionState is what a stopped session saves so that the next server can

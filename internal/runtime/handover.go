@@ -5,8 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
+	"log/slog"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/bymiti/mtserver/internal/bus"
@@ -19,10 +20,6 @@ import (
 // game to catch up with the events it sends it.
 const maxFreezeRounds = 3
 
-// handoverFormat is the format of a Handover's value. A core refuses a
-// format it does not know.
-const handoverFormat = 1
-
 // Handover is what a runtime passes to the runtime of a core that takes
 // over from it: each game's loaded versions, the rooms of its game
 // processes, which keep running, and what the lobby keeps about each
@@ -30,6 +27,7 @@ const handoverFormat = 1
 type Handover struct {
 	games []gameState
 	users map[string]*user
+	log   *slog.Logger // for Value; nil means slog.Default
 }
 
 // gameState is one game in a handover.
@@ -40,6 +38,14 @@ type gameState struct {
 	lastN    uint64
 	versions []versionState
 	rooms    []roomState
+	lost     []lostRoom
+}
+
+// lostRoom is a room that could not be handed over: the next core only
+// tells its players that it closed.
+type lostRoom struct {
+	id      uint64
+	members []string
 }
 
 // versionState is one loaded version in a handover.
@@ -76,15 +82,28 @@ type roomState struct {
 // Rooms of game processes then stop without the game being told; the
 // processes are detached and keep running. WASM rooms close. Run returns
 // when its context ends, as usual, but leaves the game processes running.
-func (rt *Runtime) Freeze() *Handover {
+//
+// ctx bounds how long the games have for this. Once a game leaves a call
+// about a room unanswered, or ctx ends, the room closes with reason
+// game_lost; a game process that does not take the detach either is
+// stopped, and the next core starts it afresh. Games freeze side by side,
+// so one that hangs takes no time from the others.
+func (rt *Runtime) Freeze(ctx context.Context) *Handover {
+	defer context.AfterFunc(ctx, func() {
+		for _, g := range rt.games {
+			g.cancelCalls()
+		}
+	})()
 	for _, g := range rt.games {
 		g.stopBus()
 	}
 	rt.stopServer()
-	h := &Handover{users: make(map[string]*user)}
-	for _, g := range rt.games {
-		h.games = append(h.games, g.freeze())
+	h := &Handover{games: make([]gameState, len(rt.games)), users: make(map[string]*user), log: rt.cfg.Logger}
+	var wg sync.WaitGroup
+	for i, g := range rt.games {
+		wg.Go(func() { h.games[i] = g.freeze() })
 	}
+	wg.Wait()
 	rt.mu.Lock()
 	for id, u := range rt.users {
 		h.users[id] = &user{vars: u.vars, admin: u.admin}
@@ -101,6 +120,10 @@ func (g *game) freeze() gameState {
 		// LoadVersion reports that it did not load.
 		v.handover = !v.loading
 	}
+	// A draining version that loses its last room below unloads by itself,
+	// but its game process keeps running, so the next core has to hear of
+	// it.
+	versions := slices.Clone(g.versions)
 	rooms := g.roomsLocked()
 	g.mu.Unlock()
 	states := make([]chan roomState, len(rooms))
@@ -115,24 +138,26 @@ func (g *game) freeze() gameState {
 	gs := gameState{id: g.id, name: g.name}
 	for i, r := range rooms {
 		<-r.done
-		if states[i] == nil {
-			continue
-		}
-		if st, ok := <-states[i]; ok {
+		select {
+		case st := <-states[i]:
 			gs.rooms = append(gs.rooms, st)
+		default: // a WASM room, or one that closed instead
 		}
 	}
 	g.work.Wait()
 
 	g.mu.Lock()
-	versions := slices.Clone(g.versions)
 	if g.current != nil {
 		gs.current = g.current.n
 	}
 	gs.lastN = g.lastN
 	g.mu.Unlock()
+	var wg sync.WaitGroup
 	for _, v := range versions {
-		v.stop() // a game process detaches and keeps running
+		wg.Go(v.stop) // a game process detaches and keeps running
+	}
+	wg.Wait()
+	for _, v := range versions {
 		g.mu.Lock()
 		if v.loading {
 			g.mu.Unlock()
@@ -150,10 +175,12 @@ func (g *game) freeze() gameState {
 
 // freeze stops the room for a handover and sends its state on out. It
 // first handles what clients already sent and the events already queued;
-// a room they close closes as usual, and out is closed instead.
+// a room they close closes as usual, and out gets nothing. So does a
+// room whose game leaves a call unanswered: it closes as lost, and the game
+// is asked nothing more, as each further call could take as long again.
 func (r *room) freeze(out chan<- roomState, batch *tickBatch, ticks uint64) {
-	defer close(out)
 	r.sub.Close()
+	r.silent = false
 	var closing *closeRoom
 	take := func(c *closeRoom) {
 		if c != nil && c.freeze == nil && (closing == nil || c.lost) {
@@ -161,19 +188,31 @@ func (r *room) freeze(out chan<- roomState, batch *tickBatch, ticks uint64) {
 		}
 	}
 	for e := range r.sub.C() {
-		take(r.client(e, batch))
+		if !r.silent {
+			take(r.client(e, batch))
+		} else if e.Message.Kind == protocol.KindRequest {
+			r.g.rt.replyError(e, protocol.ErrorBody{Code: protocol.CodeInternal, Text: silentText})
+		}
 	}
 	// One-way events get no answer, so a sync tells when the game has
 	// handled them and what they made it send has arrived. Timers that
 	// fire meanwhile queue more events; one that fires after the last
 	// round is still pending below and fires on the next core.
+rounds:
 	for range maxFreezeRounds {
 		for evs := r.events.take(); len(evs) > 0; evs = r.events.take() {
-			for _, ev := range evs {
+			for i, ev := range evs {
+				if r.silent {
+					// finish passes on the quick joins among the rest.
+					for _, ev := range evs[i:] {
+						r.events.push(ev)
+					}
+					break rounds
+				}
 				take(r.event(ev))
 			}
 		}
-		if closing != nil {
+		if closing != nil || r.silent {
 			break
 		}
 		if _, err := r.call(contract.RoomSync, nil); err != nil {
@@ -182,6 +221,9 @@ func (r *room) freeze(out chan<- roomState, batch *tickBatch, ticks uint64) {
 		if r.events.len() == 0 {
 			break
 		}
+	}
+	if r.silent {
+		closing = &closeRoom{reason: contract.ReasonGameLost, lost: true}
 	}
 	if closing != nil {
 		r.finish(*closing)
@@ -210,7 +252,15 @@ func (r *room) freeze(out chan<- roomState, batch *tickBatch, ticks uint64) {
 		delete(g.rooms, r.id)
 	}
 	g.mu.Unlock()
-	r.g.log.Debug("room frozen for a handover", "room", r.id)
+	// A quick join that came after the last round still wants an answer. No
+	// more come now that the room refuses them.
+	for _, ev := range r.events.take() {
+		if qj, ok := ev.(quickJoin); ok {
+			qj.tried = append(qj.tried, r.id)
+			g.quickJoin(qj)
+		}
+	}
+	g.log.Debug("room frozen for a handover", "room", r.id)
 	out <- st
 }
 
@@ -236,7 +286,8 @@ func CheckHandover(specs []Spec, h *Handover) error {
 // each game process in h and attaches to its rooms, which carry on with
 // their players, settings, variables and timers. A room whose game is
 // gone closes with reason game_lost. WASM versions load again when Run
-// starts.
+// starts. Games are adopted side by side, so one that does not answer does
+// not use up the time the others keep their rooms.
 func (rt *Runtime) Adopt(ctx context.Context, h *Handover) error {
 	rt.mu.Lock()
 	for id, u := range h.users {
@@ -245,7 +296,8 @@ func (rt *Runtime) Adopt(ctx context.Context, h *Handover) error {
 		}
 	}
 	rt.mu.Unlock()
-	for _, gs := range h.games {
+	games := make([]*game, len(h.games))
+	for i, gs := range h.games {
 		g := rt.game(gs.id)
 		if g == nil {
 			spec := Spec{ID: gs.id, Name: gs.name}
@@ -257,8 +309,13 @@ func (rt *Runtime) Adopt(ctx context.Context, h *Handover) error {
 		} else if g.name != gs.name {
 			return fmt.Errorf("runtime: game %d is %q here and %q in the handover", gs.id, g.name, gs.name)
 		}
-		g.adopt(ctx, gs)
+		games[i] = g
 	}
+	var wg sync.WaitGroup
+	for i, g := range games {
+		wg.Go(func() { g.adopt(ctx, h.games[i]) })
+	}
+	wg.Wait()
 	return nil
 }
 
@@ -302,6 +359,9 @@ func (g *game) adopt(ctx context.Context, gs gameState) {
 		for _, st := range rooms {
 			g.loseState(st)
 		}
+	}
+	for _, l := range gs.lost {
+		g.loseState(roomState{id: l.id, members: l.members})
 	}
 }
 
@@ -439,131 +499,4 @@ func (g *game) loseState(st roomState) {
 		}
 		cancel()
 	}
-}
-
-// Value encodes h in the binary encoding's values.
-func (h *Handover) Value() any {
-	games := make([]any, 0, len(h.games))
-	for _, gs := range h.games {
-		versions := make([]any, 0, len(gs.versions))
-		for _, vs := range gs.versions {
-			versions = append(versions, map[string]any{
-				"n": vs.n, "socket": vs.spec.Socket, "command": vs.spec.Command, "args": contract.StringsValue(vs.spec.Args),
-				"env": contract.StringsValue(vs.spec.Env), "wasm": vs.spec.WASM, "pid": uint64(vs.pid), "draining": vs.draining,
-			})
-		}
-		rooms := make([]any, 0, len(gs.rooms))
-		for _, r := range gs.rooms {
-			timers := make([]any, 0, len(r.timers))
-			for _, t := range r.timers {
-				timers = append(timers, map[string]any{"id": t.id, "name": t.name, "remains_ms": uint64(t.remains.Milliseconds())})
-			}
-			room := map[string]any{
-				"id": r.id, "version": r.version, "members": contract.StringsValue(r.members),
-				"capacity": r.settings.capacity, "password": r.settings.password,
-				"timers": timers, "last_timer": r.lastTimer, "ticks": r.ticks, "waiting": append([]any{}, r.waiting...),
-			}
-			if r.settings.vars != nil {
-				room["vars"] = r.settings.vars
-			}
-			rooms = append(rooms, room)
-		}
-		games = append(games, map[string]any{
-			"id": gs.id, "name": gs.name, "current": gs.current, "last": gs.lastN,
-			"versions": versions, "rooms": rooms,
-		})
-	}
-	users := make([]any, 0, len(h.users))
-	for _, id := range slices.Sorted(maps.Keys(h.users)) {
-		u := map[string]any{"session": id, "admin": h.users[id].admin}
-		if h.users[id].vars != nil {
-			u["vars"] = h.users[id].vars
-		}
-		users = append(users, u)
-	}
-	return map[string]any{"format": uint64(handoverFormat), "games": games, "users": users}
-}
-
-// HandoverFromValue decodes a handover that Value encoded.
-func HandoverFromValue(v any) (*Handover, error) {
-	a := contract.ReadArgs(v)
-	if format := a.Uint("format"); a.Err == nil && format != handoverFormat {
-		return nil, fmt.Errorf("runtime: handover format %d, want %d", format, handoverFormat)
-	}
-	games, users := list(a, "games"), list(a, "users")
-	if a.Err != nil {
-		return nil, fmt.Errorf("runtime: handover: %w", a.Err)
-	}
-	h := &Handover{users: make(map[string]*user)}
-	for _, uv := range users {
-		u := contract.ReadArgs(uv)
-		id, admin, vars := u.Str("session"), u.OptBool("admin"), u.Any("vars")
-		if u.Err != nil {
-			return nil, fmt.Errorf("runtime: handover user: %w", u.Err)
-		}
-		vm, _ := vars.(map[string]any)
-		h.users[id] = &user{vars: vm, admin: admin}
-	}
-	for _, gv := range games {
-		gs, err := gameStateFrom(gv)
-		if err != nil {
-			return nil, err
-		}
-		h.games = append(h.games, gs)
-	}
-	return h, nil
-}
-
-// list reads key as an array.
-func list(a *contract.Args, key string) []any {
-	v := a.Any(key)
-	if a.Err != nil {
-		return nil
-	}
-	l, ok := v.([]any)
-	if !ok {
-		a.Err = fmt.Errorf("%q is not an array", key)
-	}
-	return l
-}
-
-func gameStateFrom(v any) (gameState, error) {
-	a := contract.ReadArgs(v)
-	gs := gameState{id: a.Uint("id"), name: a.Str("name"), current: a.Uint("current"), lastN: a.Uint("last")}
-	versions, rooms := list(a, "versions"), list(a, "rooms")
-	if a.Err != nil {
-		return gs, fmt.Errorf("runtime: handover game: %w", a.Err)
-	}
-	for _, vv := range versions {
-		b := contract.ReadArgs(vv)
-		vs := versionState{n: b.Uint("n"), pid: int(b.Uint("pid")), draining: b.OptBool("draining")}
-		vs.spec = Spec{ID: gs.id, Name: gs.name, Socket: b.Str("socket"), Command: b.Str("command"),
-			Args: b.Strings("args"), Env: b.Strings("env"), WASM: b.Str("wasm")}
-		if b.Err != nil {
-			return gs, fmt.Errorf("runtime: handover version: %w", b.Err)
-		}
-		gs.versions = append(gs.versions, vs)
-	}
-	for _, rv := range rooms {
-		b := contract.ReadArgs(rv)
-		st := roomState{id: b.Uint("id"), version: b.Uint("version"), members: b.Strings("members"),
-			lastTimer: b.Uint("last_timer"), ticks: b.Uint("ticks")}
-		st.settings.capacity, st.settings.password = b.Uint("capacity"), b.Str("password")
-		st.settings.vars, _ = b.Any("vars").(map[string]any)
-		timers, waiting := list(b, "timers"), list(b, "waiting")
-		if b.Err != nil {
-			return gs, fmt.Errorf("runtime: handover room: %w", b.Err)
-		}
-		st.waiting = waiting
-		for _, tv := range timers {
-			c := contract.ReadArgs(tv)
-			t := timerState{id: c.Uint("id"), name: c.Str("name"), remains: time.Duration(c.Uint("remains_ms")) * time.Millisecond}
-			if c.Err != nil {
-				return gs, fmt.Errorf("runtime: handover timer: %w", c.Err)
-			}
-			st.timers = append(st.timers, t)
-		}
-		gs.rooms = append(gs.rooms, st)
-	}
-	return gs, nil
 }

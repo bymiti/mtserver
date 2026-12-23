@@ -23,7 +23,8 @@ import (
 // It then sends an 8-byte big-endian length with its listening sockets
 // attached as SCM_RIGHTS, and that many bytes of the binary encoding: a
 // map with sockets (their names, in the order attached), sessions (the IDs
-// it saved) and runtime (runtime.Handover.Value).
+// it saved, joined by runtime.PackRecords) and runtime
+// (runtime.Handover.Value).
 //
 // The new core reads everything and builds itself, and only then sends
 // one byte, 1, saying it is ready. The old core answers that with one
@@ -32,10 +33,42 @@ import (
 // that handover: the new core exits, and the old core, which has then
 // sent no answer, takes back what it handed over and serves again. So at
 // most one core serves, and the old one does unless the new one is ready.
-const handoverFormat byte = 2
+//
+// This byte is the only check made before the old core freezes. A change to
+// what a handover carries must therefore raise it: to the format of
+// runtime.Handover.Value, to the gateway's saved session state, or to
+// contract.Version, which the game processes that keep running must match.
+const handoverFormat byte = 3
 
-// handoverTimeout bounds each step of a handover on the socket.
-const handoverTimeout = 30 * time.Second
+// A game process keeps its rooms for contract.DetachTimeout, 60 s, after the
+// old core detaches from it. A game that answers at once detaches as the
+// freeze begins, so in the worst case it then waits for:
+//
+//	15 s  freezeBudget, used up by a game that hangs
+//	10 s  the slowest end of a freeze out of time: a last second for the
+//	      detach and one more before the process is killed, 5 s for a write
+//	      to a full socket or a version that was still starting, or 10 s
+//	      for a one-way event a WASM room is still handling
+//	10 s  the gateway's shutdown, when a client does not read its bye
+//
+// That is 35 s. The other 25 s are for sending the handover, building the
+// next core and attaching, which take well under a second unless something
+// else is wrong. The next core adopts its games side by side, so none waits
+// for one that does not answer.
+const (
+	// freezeBudget bounds how long games may keep a freeze waiting.
+	freezeBudget = 15 * time.Second
+	// freezeWait is how long the next core waits for the old one to freeze
+	// and send the first bytes: the 35 s above, and what holding the
+	// gateway and saving the sessions add. A core that dies meanwhile
+	// closes the socket, which ends the wait at once.
+	freezeWait = 90 * time.Second
+	// handoverTimeout bounds each other step of a handover on the socket.
+	handoverTimeout = 30 * time.Second
+	// stoppingAnswerWait is how long a core that was told to stop still
+	// waits for the old core's answer once it has said it is ready.
+	stoppingAnswerWait = 2 * time.Second
+)
 
 // maxHandoverBytes caps the encoded handover a core reads.
 const maxHandoverBytes = 1 << 30
@@ -174,9 +207,13 @@ func acceptHandovers(ctx context.Context, ln *net.UnixListener, reqs chan<- *net
 // sendHandover sends the sockets in files, named names, and the rest of
 // the handover to the core on c, and waits until it has read them.
 func sendHandover(c *net.UnixConn, names []string, files []*os.File, sessions []string, h *runtime.Handover) error {
+	records := make([][]byte, len(sessions))
+	for i, id := range sessions {
+		records[i] = []byte(id)
+	}
 	payload, err := wire.Marshal(map[string]any{
 		"sockets":  stringsValue(names),
-		"sessions": stringsValue(sessions),
+		"sessions": runtime.PackRecords(records),
 		"runtime":  h.Value(),
 	})
 	if err != nil {
@@ -237,24 +274,30 @@ func takeOver(ctx context.Context, path string) (in *inherited, conn *net.UnixCo
 		return nil, nil, fmt.Errorf("handover: %w", err)
 	}
 	c := nc.(*net.UnixConn)
-	defer func() {
-		if err != nil {
-			_ = c.Close()
-		}
-	}()
+	// A core told to stop while the old one freezes does not wait for it.
+	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
 	in, err = readHandover(c)
-	return in, c, err
+	if !stop() {
+		if err == nil {
+			in.socks.release()
+		}
+		err = fmt.Errorf("handover: %w", ctx.Err())
+	}
+	if err != nil {
+		_ = c.Close()
+		return nil, nil, err
+	}
+	return in, c, nil
 }
 
 // readHandover reads what the old core on c hands over.
 func readHandover(c *net.UnixConn) (*inherited, error) {
-	_ = c.SetDeadline(time.Now().Add(handoverTimeout))
+	_ = c.SetDeadline(time.Now().Add(freezeWait))
 	if _, err := c.Write([]byte{handoverFormat}); err != nil {
 		return nil, fmt.Errorf("handover: %w", err)
 	}
 
-	// The old core freezes before it answers further, which may take a
-	// while; the deadline covers it.
+	// The old core freezes before it answers further.
 	head := make([]byte, 9)
 	oob := make([]byte, syscall.CmsgSpace(8*4))
 	var files []*os.File
@@ -270,6 +313,9 @@ func readHandover(c *net.UnixConn) (*inherited, error) {
 		}
 		if got == 0 && n > 0 && head[0] == 0 {
 			return nil, errors.New("handover: the old core refused")
+		}
+		if got == 0 {
+			_ = c.SetDeadline(time.Now().Add(handoverTimeout))
 		}
 		got += n
 		if oobn > 0 {
@@ -299,7 +345,14 @@ func readHandover(c *net.UnixConn) (*inherited, error) {
 // confirmHandover tells the old core on c that this core is ready to
 // serve, and waits for it to answer that it has stopped. Without that
 // answer the old core serves on, and this one must not.
+//
+// A core told to stop does not say it is ready. Told to stop after it has
+// said so, it still waits for the answer: the old core may have left it the
+// game processes, which it then has to stop.
 func confirmHandover(ctx context.Context, c *net.UnixConn) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("handover: %w", err)
+	}
 	if _, err := c.Write([]byte{1}); err != nil {
 		return fmt.Errorf("handover: telling the old core this one is ready: %w", err)
 	}
@@ -307,7 +360,7 @@ func confirmHandover(ctx context.Context, c *net.UnixConn) error {
 	// core within handoverTimeout; the deadline only guards against a
 	// core that hangs.
 	_ = c.SetDeadline(time.Now().Add(2 * handoverTimeout))
-	stop := context.AfterFunc(ctx, func() { _ = c.SetDeadline(time.Now()) })
+	stop := context.AfterFunc(ctx, func() { _ = c.SetDeadline(time.Now().Add(stoppingAnswerWait)) })
 	defer stop()
 	var b [1]byte
 	if _, err := io.ReadFull(c, b[:]); err != nil {
@@ -347,17 +400,17 @@ func parseHandover(payload []byte, files []*os.File) (*inherited, error) {
 	}
 	m, _ := v.(map[string]any)
 	names, okN := m["sockets"].([]any)
-	sessions, okS := m["sessions"].([]any)
+	sessions, okS := m["sessions"].([]byte)
 	if !okN || !okS || len(names) != len(files) {
 		return nil, fmt.Errorf("handover: %d sockets for %d descriptors, or no session list", len(names), len(files))
 	}
+	ids, err := runtime.UnpackRecords(sessions)
+	if err != nil {
+		return nil, fmt.Errorf("handover: sessions: %w", err)
+	}
 	in := &inherited{}
-	for _, s := range sessions {
-		id, ok := s.(string)
-		if !ok {
-			return nil, errors.New("handover: a session ID is not a string")
-		}
-		in.sessions = append(in.sessions, id)
+	for _, id := range ids {
+		in.sessions = append(in.sessions, string(id))
 	}
 	if in.runtime, err = runtime.HandoverFromValue(m["runtime"]); err != nil {
 		return nil, err

@@ -31,7 +31,8 @@ type (
 	}
 	// closeRoom closes the room, telling the game unless its link is
 	// lost. With freeze set it stops the room for a core that takes over
-	// instead, and sends what that core needs on freeze.
+	// instead, and sends what that core needs on freeze, which has room for
+	// it. A room that closes sends nothing.
 	closeRoom struct {
 		reason string
 		lost   bool
@@ -79,6 +80,10 @@ type room struct {
 	// tick and the one-way messages waiting for the next one.
 	ticks   uint64
 	waiting []any
+
+	// silent means the game left a call unanswered, in time or before a
+	// freeze ran out of time. Only the loop uses it.
+	silent bool
 }
 
 func newRoom(g *game, v *version, lnk link, info gameInfo, id uint64, sub bus.Subscription, settings roomSettings) *room {
@@ -157,7 +162,7 @@ func (r *room) run() {
 	}
 	ticks := r.ticks
 	for {
-		var closing *closeRoom
+		var closing, freezing *closeRoom
 		select {
 		case e := <-r.sub.C():
 			closing = r.client(e, batch)
@@ -171,7 +176,11 @@ func (r *room) run() {
 				}
 				// A lost game wins over any other reason: the game can no
 				// longer be told.
-				if c := r.event(ev); c != nil && (closing == nil || c.lost) {
+				switch c := r.event(ev); {
+				case c == nil:
+				case c.freeze != nil:
+					freezing = c
+				case closing == nil || c.lost:
 					closing = c
 				}
 			}
@@ -182,12 +191,13 @@ func (r *room) run() {
 				r.g.log.Debug("tick to game failed", "room", r.id, "err", err)
 			}
 		}
+		// A room that closes as a freeze reaches it has nothing to hand over.
 		if closing != nil {
-			if closing.freeze != nil {
-				r.freeze(closing.freeze, batch, ticks)
-				return
-			}
 			r.finish(*closing)
+			return
+		}
+		if freezing != nil {
+			r.freeze(freezing.freeze, batch, ticks)
 			return
 		}
 	}
@@ -329,11 +339,20 @@ func (r *room) isMember(session string) bool {
 	return ok
 }
 
-// call sends the game a request about the room.
+// call sends the game a request about the room, unless a freeze has run
+// out of time. Only the loop calls it.
 func (r *room) call(name string, body any) (any, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), r.g.rt.cfg.CallTimeout)
+	ctx, cancel := context.WithTimeout(r.g.callCtx, r.g.rt.cfg.CallTimeout)
 	defer cancel()
-	return r.link.call(ctx, r.target(), name, body)
+	var answer any
+	err := ctx.Err()
+	if err == nil {
+		answer, err = r.link.call(ctx, r.target(), name, body)
+	}
+	if unanswered(err) {
+		r.silent = true
+	}
+	return answer, err
 }
 
 // notify sends the game a message about the room. A lost link closes the

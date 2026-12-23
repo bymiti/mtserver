@@ -82,7 +82,8 @@ core command again, which takes over from the running core:
    records its players in order, settings, variables, timers with the time
    left, ticks and the messages waiting for the next tick. WASM rooms close
    with reason `shutdown`. Game processes are detached and keep running
-   ([game-contract.md](game-contract.md#core-updates)).
+   ([game-contract.md](game-contract.md#core-updates)). A game that hangs
+   loses its rooms here ([below](#games-that-hang)).
 4. The running core saves each session and sends each client a bye that
    asks it to resume.
 5. It passes its listening sockets (TCP, WebSocket, UDP, the store socket,
@@ -107,12 +108,10 @@ and its clients notice nothing. When it fails after the running core has
 frozen, before it is ready, such as a core whose games do not match the
 rooms it is handed, it never serves: the running core takes back the
 sockets, sessions and rooms it handed over and serves on, and its clients
-resume their sessions with it as they would with a new core. A core takes
-over only from one that speaks the same handover format; one in another
-format is refused, and the running core carries on. Once the update is done, the old core has
-exited and the new one runs on. SIGINT and SIGTERM pass to the cores, and
-the supervisor exits once they have stopped; it also exits when the core
-exits by itself.
+resume their sessions with it as they would with a new core. Once the update
+is done, the old core has exited and the new one runs on. SIGINT and SIGTERM
+pass to the cores, also in the middle of an update, and the supervisor exits
+once they have stopped; it also exits when the core exits by itself.
 
 Game processes started by an old core stay running after it exits. The
 supervisor reaps them when they exit, so the core that adopted them sees
@@ -126,3 +125,52 @@ each one still listening on the socket of a version it starts, or of a
 version loaded through the admin API (`game-<id>-<n>.sock`), with SIGTERM
 and then SIGKILL, and starts the configured versions afresh. It finds them
 through their sockets, which needs Linux.
+
+### Which builds can take over
+
+A live update works only between two builds with the same handover format.
+The new core asks in its own format before anything stops. A running core
+that speaks another one refuses: it logs `refusing a handover in another
+format`, serves on, and its clients notice nothing. The release notes say
+when a release needs a full restart instead. Going from v0.1.0 to a later
+release does.
+
+For a full restart, stop the supervisor and start it again with the new
+build. The rooms close with reason `shutdown`. Clients whose session is still
+within its resume window resume it, though not their rooms.
+
+The new core brings the Postgres schema up to date before it takes over. Each
+migration keeps the previous release working, so the running core serves on
+meanwhile, and also when the new core fails. Back up the database before an
+update all the same.
+
+### Games that hang
+
+A game process that does not answer cannot stop an update. The running core
+gives all games together 15 seconds to finish what their players sent. A
+room whose game leaves a request about it unanswered, for 10 seconds or until
+that time is up, is lost: requests still waiting get the error `internal`,
+and its players get `room.closed` with reason `game_lost`. When the process
+does not take the detach either, the running core stops it, if it started it,
+and the new core starts the game afresh. An attached game that hangs loses
+its rooms too, but has to be restarted by hand.
+
+Other games keep their rooms, as do the other rooms of a game that still
+answers for them. They stand still until the update is done.
+
+### Updating a container
+
+Replacing a container, such as by pulling a new image, is a full restart: the
+running core stops with its container, and there is nothing left to take over
+from. For an update without one, run `mtserver supervise` in the container,
+keep the container and give it the new binary: mount a directory for it, set
+`MTSERVER_CORE_COMMAND` to the binary's path in it, replace the file by
+renaming a new one over it, and send the container SIGHUP:
+
+```sh
+mv ./bin/mtserver.new ./bin/mtserver
+docker kill --signal=HUP <container>
+```
+
+The supervisor itself stays at the version the container started with. Games
+that the server starts must be in the container too.

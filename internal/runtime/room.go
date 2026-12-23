@@ -263,9 +263,9 @@ func (r *room) event(ev any) *closeRoom {
 }
 
 // join asks the game to let session's player in, giving it body, what the
-// client joins with. The player is a member
-// while the game decides, so what the game sends it meanwhile arrives, and
-// stops being one if the game refuses.
+// client joins with. The player is a member while the game decides, so what
+// the game sends it meanwhile arrives, and stops being one if the game
+// refuses.
 //
 // A session that ended before its join came here is refused. It is checked
 // after becoming a member: a session that ends after the check is then a

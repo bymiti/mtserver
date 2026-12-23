@@ -52,8 +52,9 @@ func checkName(name string) error {
 // The name must be valid UTF-8 of 1 to 255 bytes and must not start with
 // "room." or "user.", which the server's own messages use; Send, Broadcast
 // and their unreliable forms refuse any other with an *Error of
-// CodeBadRequest and send nothing. A body too large or too deeply nested to send fails with ErrUnsendable,
-// as with Broadcast, and the game's connection stays up.
+// CodeBadRequest and send nothing. A body too large or too deeply nested
+// to send fails with ErrUnsendable, as with Broadcast, and the game's
+// connection stays up.
 func (r *Room) Send(player, name string, body any) error {
 	if err := checkName(name); err != nil {
 		return err
@@ -131,7 +132,10 @@ func (r *Room) CancelTimer(id uint64) (bool, error) {
 
 // SetVars changes the room's variables, which clients see in room lists
 // and use to find rooms. A nil value deletes a variable. The room's
-// players are told what changed.
+// players are told what changed. The server refuses a change past its
+// limits on variables, 2048 encoded bytes, 8 levels of nesting and 128
+// values among them, and changes nothing; it logs the refusal, which
+// SetVars does not return.
 func (r *Room) SetVars(vars map[string]any) error {
 	return r.host.notify(r.id, contract.SetRoomVars, map[string]any{"vars": vars})
 }

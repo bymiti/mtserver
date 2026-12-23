@@ -96,8 +96,10 @@ Sent by the core to the game. All but `game.describe`, `game.detach` and
   stopped instead ([WASM modules](#wasm-modules)).
 - **Size.** An event must fit the connection's frame limit once encoded.
   When a client's message would not, as a `player.message`, as the
-  `options` of `room.created` or as the `body` of `player.joined`, or nests too deeply once wrapped, the client
-  gets `bad_request` and nothing reaches the game. A tick takes a one-way
+  `options` of `room.created` or as the `body` of `player.joined`, or nests
+  too deeply once wrapped, the client gets `bad_request` and the event does
+  not reach the game. When it is the creator's `player.joined`, the room that
+  was just created closes. A tick takes a one-way
   message only while the tick still fits the frame limit and the
   encoding's value limit; past either, the sender gets `rate_limited` for
   that message and may send it again after the tick.

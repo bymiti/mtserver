@@ -140,6 +140,45 @@ func TestAcceptErrorsKeepServing(t *testing.T) {
 	}
 }
 
+// brokenListener fails every accept until it is closed.
+type brokenListener struct {
+	net.Listener
+	closed atomic.Bool
+}
+
+func (l *brokenListener) Accept() (net.Conn, error) {
+	return nil, &net.OpError{Op: "accept", Net: "unix", Err: syscall.EMFILE}
+}
+
+func (l *brokenListener) Close() error {
+	l.closed.Store(true)
+	return l.Listener.Close()
+}
+
+// TestStopWhileAcceptsFail stops the server while it waits to accept again.
+// It has closed the listener by the time it returns, as after any stop.
+func TestStopWhileAcceptsFail(t *testing.T) {
+	for range 50 {
+		var lc net.ListenConfig
+		ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		broken := &brokenListener{Listener: ln}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- NewServer(nil, slog.New(slog.DiscardHandler)).Serve(ctx, broken) }()
+		time.Sleep(2 * time.Millisecond) // the server is in its first wait
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if !broken.closed.Load() {
+			t.Fatal("Serve returned with its listener open")
+		}
+	}
+}
+
 func TestCalls(t *testing.T) {
 	path, game := startServer(t)
 	c := dial(t, path)

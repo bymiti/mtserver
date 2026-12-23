@@ -38,7 +38,12 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	stop := context.AfterFunc(ctx, func() { _ = ln.Close() })
-	defer stop()
+	// The loop can see ctx end before stop's function has run, and calling
+	// stop then may keep it from running at all.
+	defer func() {
+		stop()
+		_ = ln.Close()
+	}()
 	return netaccept.Loop(ctx.Done(), ln, s.logger, func(c net.Conn) {
 		wg.Go(func() { s.serveConn(ctx, c) })
 	})

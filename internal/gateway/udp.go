@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"time"
 
 	"github.com/bymiti/mtserver/internal/protocol"
 	"github.com/bymiti/mtserver/internal/router"
@@ -24,6 +25,7 @@ type udpBinding struct {
 	window protocol.ReplayWindow // sequence numbers taken from the client
 	addr   netip.AddrPort        // where the client's last datagram came from
 	sent   uint64                // sequence number of the last datagram sent
+	pace   pacer                 // drops what the client sends too fast
 }
 
 // serveUDP reads datagrams until the socket closes.
@@ -70,8 +72,9 @@ func (s *Server) datagram(b []byte, from netip.AddrPort) {
 		// a forged nor a replayed one can redirect the client's datagrams.
 		ub.addr = from
 	}
+	paced := fresh && ub.pace.allow(time.Now(), len(b))
 	ub.mu.Unlock()
-	if !fresh {
+	if !paced {
 		return
 	}
 	sess := ub.sess
@@ -127,7 +130,7 @@ func (s *Server) bindUDP(sess *session, m protocol.Message) {
 		sess.sendError(m.ID, m.Target, protocol.ErrorBody{Code: protocol.CodeNotFound, Text: "UDP is not enabled"})
 		return
 	}
-	ub := &udpBinding{sess: sess}
+	ub := &udpBinding{sess: sess, pace: s.cfg.newPacer()}
 	_, _ = rand.Read(ub.key[:])
 	s.mu.Lock()
 	for ub.id == 0 || s.bindings[ub.id] != nil {
@@ -141,6 +144,10 @@ func (s *Server) bindUDP(sess *session, m protocol.Message) {
 		return
 	}
 	if old != nil {
+		// Binding again does not win a new allowance.
+		old.mu.Lock()
+		ub.pace = old.pace
+		old.mu.Unlock()
 		delete(s.bindings, old.id)
 	}
 	s.bindings[ub.id] = ub

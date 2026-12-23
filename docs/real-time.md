@@ -21,10 +21,28 @@ as its inputs, in datagrams, and gets the messages a game sends unreliably,
 such as each tick's state, in datagrams too. Every datagram carries the
 binding's ID and a tag made with the binding's key, which the client got
 over its connection, and a sequence number the receiver takes only once. A
-message too large for a datagram, or for a client without a binding, goes
-over the connection instead. Unreliable messages never wait: a room or a
-client that is too busy drops them, so one slow client cannot hold up a
-room's ticks.
+message too large for a datagram, or for a client without a binding, such as
+any browser, goes over the connection instead.
+
+Unreliable messages never wait: a room or a client that is too busy drops
+them, so one slow client cannot hold up a room's ticks. The core drops a
+message a game sent unreliably when:
+
+- the core already has 256 messages waiting to be taken in for that client;
+- it cannot go in a datagram and the client is disconnected, so a client that
+  resumes gets no state from while it was away;
+- it cannot go in a datagram and the client has left 512 messages or 128 KiB
+  unacknowledged. The core asks for an acknowledgement at a quarter of that
+  ([protocol.md](protocol.md#limits-on-a-client)), so this means that the
+  client, its network or a proxy between them cannot keep up. The client gets
+  new state again as soon as it has caught up.
+
+A message that did go over the connection is delivered like any other: in
+order, and again after a resume if its connection dropped first. A game that
+needs every client to get a message sends it reliably.
+
+From a client, the core drops the datagrams past 100 a second or 256 KiB a
+second, with some room for bursts, and the ones a room has no space for.
 
 ## The arena example
 

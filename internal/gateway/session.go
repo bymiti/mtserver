@@ -62,16 +62,29 @@ type session struct {
 	lastTouch time.Time // when the token's time to live was last reset
 	expiry    *time.Timer
 	ended     bool
+	pinged    bool        // the server's ping has had no answer yet
 	udp       *udpBinding // the session's datagram binding, if any
 }
 
 // pump moves messages from the bus into the session until it ends. A
 // message that cannot be sent becomes an error for the client, so a client
 // waiting on a reply hears about it.
+//
+// Two kinds of message are dropped without a word when the client does not
+// keep up. An unreliable one that cannot go in a datagram is worthless
+// once late, so it is never kept for a client that is away or behind. One
+// that another client sent is dropped while the session holds more than
+// half of what it may, so no client can fill another's replay buffer and
+// end its session.
 func (s *session) pump() {
 	defer close(s.pumpDone)
 	for e := range s.sub.C() {
-		if e.Unreliable && s.sendUnreliable(e.Message) {
+		if e.Unreliable && (s.sendUnreliable(e.Message) || s.behind()) {
+			continue
+		}
+		if isRelay(e.Message) && s.overHalf() {
+			s.srv.cfg.Logger.Debug("dropping a message from another client: the session is behind",
+				"session", s.id, "from", e.From, "name", e.Message.Name)
 			continue
 		}
 		err := s.send(e.Message)
@@ -116,13 +129,31 @@ func (s *session) send(m protocol.Message) error {
 	}
 	s.lastSent = m.ID
 	s.unacked = append(s.unacked, sent{id: m.ID, payload: payload})
-	s.heldBytes += len(payload)
+	s.holdLocked(len(payload))
 	c := s.conn
 	s.mu.Unlock()
 	if c != nil {
 		c.wake()
 	}
+	s.srv.trimReplay()
 	return nil
+}
+
+// holdLocked counts n more payload bytes held for replay, or fewer when n
+// is negative. An ended session no longer counts towards the server's
+// total. s.mu is held.
+func (s *session) holdLocked(n int) {
+	s.heldBytes += n
+	if !s.ended {
+		s.srv.replayHeld.Add(int64(n))
+	}
+}
+
+// endLocked marks the session as ended and takes what it holds off the
+// server's total. s.mu is held.
+func (s *session) endLocked() {
+	s.srv.replayHeld.Add(-int64(s.heldBytes))
+	s.ended = true
 }
 
 // sendError sends an error to the client: an answer to request replyTo, or
@@ -181,10 +212,12 @@ func (s *session) touchDue(now time.Time) bool {
 	return true
 }
 
-// ack drops the messages the client acknowledged with lastReceived.
+// ack drops the messages the client acknowledged with lastReceived in a
+// ping or pong. Either answers the server's own ping.
 func (s *session) ack(lastReceived uint64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.pinged = false
 	return s.ackLocked(lastReceived)
 }
 
@@ -192,11 +225,12 @@ func (s *session) ackLocked(lastReceived uint64) error {
 	if lastReceived > s.lastSent {
 		return fmt.Errorf("acknowledged ID %d, but only %d were sent", lastReceived, s.lastSent)
 	}
-	n := 0
+	n, size := 0, 0
 	for n < len(s.unacked) && s.unacked[n].id <= lastReceived {
-		s.heldBytes -= len(s.unacked[n].payload)
+		size += len(s.unacked[n].payload)
 		n++
 	}
+	s.holdLocked(-size)
 	if n > 0 {
 		s.unacked = append(s.unacked[:0], s.unacked[n:]...)
 	}
@@ -267,6 +301,7 @@ func (s *session) attach(c *conn, lastReceived uint64, writeMax int) (*conn, uin
 	}
 	old := s.conn
 	s.conn = c
+	s.pinged = false
 	s.writeMax = writeMax
 	s.lastTouch = time.Now() // the handshake has just set the token's time to live
 	return old, s.lastRecv, nil
@@ -303,7 +338,7 @@ func (s *session) expire() {
 		s.mu.Unlock()
 		return
 	}
-	s.ended = true
+	s.endLocked()
 	s.mu.Unlock()
 	s.release(true)
 }
@@ -316,18 +351,34 @@ func (s *session) end(reason string) { s.endFrom(nil, reason) }
 // endFrom ends the session as end does, but only while from is its
 // connection; nil means any.
 func (s *session) endFrom(from *conn, reason string) {
-	s.mu.Lock()
-	if s.ended || (from != nil && s.conn != from) {
-		s.mu.Unlock()
-		return
+	if c, ok := s.markEnded(from); ok {
+		s.finishEnd(c, reason)
 	}
-	s.ended = true
+}
+
+// markEnded is the first half of endFrom: the session takes no more
+// messages and lets go of the ones it holds. It returns the connection the
+// session had, for finishEnd, or reports false when there is nothing to
+// end.
+func (s *session) markEnded(from *conn) (*conn, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ended || (from != nil && s.conn != from) {
+		return nil, false
+	}
+	s.endLocked()
+	s.unacked, s.heldBytes = nil, 0
 	c := s.conn
 	s.conn = nil
 	if s.expiry != nil {
 		s.expiry.Stop()
 	}
-	s.mu.Unlock()
+	return c, true
+}
+
+// finishEnd is the second half of endFrom, for the session's former
+// connection c, if any.
+func (s *session) finishEnd(c *conn, reason string) {
 	s.release(true)
 	if c == nil {
 		return
@@ -365,7 +416,7 @@ func (s *session) stop() *conn {
 		s.mu.Unlock()
 		return nil
 	}
-	s.ended = true
+	s.endLocked()
 	c := s.conn
 	st := sessionState{lastSent: s.lastSent, lastRecv: s.lastRecv, held: make([][]byte, len(s.unacked)), writeMax: s.writeMax}
 	for i, m := range s.unacked {
@@ -386,17 +437,15 @@ func (s *session) stop() *conn {
 	return c
 }
 
-// restoreState loads state saved by a stopped session into s, which is new
-// and detached.
-func (s *session) restoreState(st sessionState) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+// restoreStateLocked loads state saved by a stopped session into s, which
+// is new and detached. s.mu is held.
+func (s *session) restoreStateLocked(st sessionState) {
 	s.lastSent = st.lastSent
 	s.lastRecv = st.lastRecv
 	first := st.lastSent - uint64(len(st.held)) + 1
 	for i, p := range st.held {
 		s.unacked = append(s.unacked, sent{id: first + uint64(i), payload: p})
-		s.heldBytes += len(p)
+		s.holdLocked(len(p))
 	}
 }
 

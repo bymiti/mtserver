@@ -10,6 +10,7 @@ import (
 	"github.com/bymiti/mtserver/internal/protocol"
 	"github.com/bymiti/mtserver/internal/testclient"
 	"github.com/bymiti/mtserver/internal/transport"
+	"github.com/bymiti/mtserver/pkg/wire"
 )
 
 // connect opens a session and drops its connection when the test ends.
@@ -306,6 +307,56 @@ func rawConn(t *testing.T, dial testclient.Dial) transport.Conn {
 	return conn
 }
 
+// rawSession starts a session on a connection of its own, which answers
+// nothing the server sends, pings included.
+func rawSession(t *testing.T, dial testclient.Dial) (conn transport.Conn, session string) {
+	t.Helper()
+	conn = rawConn(t, dial)
+	hello, err := protocol.Hello{Versions: protocol.SupportedVersions, MaxFrame: wire.DefaultMaxFrame}.Message()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sendRaw(t, conn, hello)
+	w, err := protocol.ParseWelcome(readRaw(t, conn))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return conn, w.Session
+}
+
+func readRaw(t *testing.T, conn transport.Conn) protocol.Message {
+	t.Helper()
+	p, err := conn.Read(testContext(t))
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	m, err := protocol.Unmarshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// readUntil reads messages up to the first one stop accepts, and returns it.
+func readUntil(t *testing.T, conn transport.Conn, stop func(protocol.Message) bool) protocol.Message {
+	t.Helper()
+	for {
+		if m := readRaw(t, conn); stop(m) {
+			return m
+		}
+	}
+}
+
+// readOverflow reads up to the bye, which must say the session ended with
+// reason overflow.
+func readOverflow(t *testing.T, conn transport.Conn) {
+	t.Helper()
+	m := readUntil(t, conn, func(m protocol.Message) bool { return m.Kind == protocol.KindBye })
+	if bye, err := protocol.ParseBye(m); err != nil || bye.Resume || bye.Reason != "overflow" {
+		t.Fatalf("got %+v (%v), want a final bye", bye, err)
+	}
+}
+
 func sendRaw(t *testing.T, conn transport.Conn, m protocol.Message) {
 	t.Helper()
 	p, err := m.Marshal()
@@ -443,25 +494,13 @@ func TestShutdownAsksClientsToResume(t *testing.T) {
 func TestReplayLimitEndsSession(t *testing.T) {
 	e := newEnv(t, func(c *Config) { c.ReplayLimit = 3 })
 	ctx := testContext(t)
-	c := connect(t, testclient.TCP(e.tcp))
+	conn, session := rawSession(t, testclient.TCP(e.tcp))
 	for i := range 4 {
-		e.pushFromRoom(t, c.Session(), "flood", uint64(i))
+		e.pushFromRoom(t, session, "flood", uint64(i))
 	}
-	for {
-		m, err := c.Next(ctx)
-		if err != nil {
-			t.Fatalf("no bye before the connection closed: %v", err)
-		}
-		if m.Kind == protocol.KindBye {
-			bye, err := protocol.ParseBye(m)
-			if err != nil || bye.Resume || bye.Reason != "overflow" {
-				t.Fatalf("got %+v (%v), want a final bye", bye, err)
-			}
-			break
-		}
-	}
+	readOverflow(t, conn)
 	eventually(t, "the token to be deleted", func() bool {
-		ttl, err := e.store.TTL(ctx, c.Session())
+		ttl, err := e.store.TTL(ctx, session)
 		return err == nil && ttl < 0
 	})
 }
@@ -497,7 +536,7 @@ func TestClientReplaysAfterResume(t *testing.T) {
 // TestLargeFrames echoes a body well past small WebSocket message limits
 // over both transports.
 func TestLargeFrames(t *testing.T) {
-	e := newEnv(t, nil)
+	e := newEnv(t, func(c *Config) { c.MaxFrame = wire.DefaultMaxFrame })
 	body := bytes.Repeat([]byte("gopher"), 100_000) // 600 KB, under the 1 MiB frame limit
 	for name, dial := range e.dialers() {
 		t.Run(name, func(t *testing.T) {

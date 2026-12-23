@@ -78,6 +78,13 @@ func newEnv(t *testing.T, edit func(*Config)) *env {
 // withUDP is set.
 func newEnvUDP(t *testing.T, edit func(*Config), withUDP bool) *env {
 	t.Helper()
+	return newEnvOn(t, edit, withUDP, func(ln net.Listener) net.Listener { return ln })
+}
+
+// newEnvOn starts a gateway as newEnvUDP does, on its TCP and WebSocket
+// listeners passed through wrap.
+func newEnvOn(t *testing.T, edit func(*Config), withUDP bool, wrap func(net.Listener) net.Listener) *env {
+	t.Helper()
 	rdb := redisOrSkip(t)
 	prefix := "mtserver:test:" + runID + ":" + t.Name() + ":"
 	t.Cleanup(func() { deleteKeys(rdb, prefix) })
@@ -111,7 +118,7 @@ func newEnvUDP(t *testing.T, edit func(*Config), withUDP bool) *env {
 	startEchoRoom(t, e)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- srv.Serve(ctx, Listeners{TCP: tcp, WebSocket: ws, UDP: udp}) }()
+	go func() { done <- srv.Serve(ctx, Listeners{TCP: wrap(tcp), WebSocket: wrap(ws), UDP: udp}) }()
 	e.stop = sync.OnceFunc(func() {
 		cancel()
 		if err := <-done; err != nil {

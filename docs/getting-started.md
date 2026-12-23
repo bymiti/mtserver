@@ -19,6 +19,23 @@ go run ./cmd/mtserver
 The server applies its database migrations when it starts. It stops on
 SIGINT or SIGTERM, telling connected clients to resume their sessions.
 
+## Commands
+
+| Command | What it does |
+|---|---|
+| `mtserver` | Runs the server core |
+| `mtserver supervise` | Runs a core and replaces it with a new one on SIGHUP ([updates.md](updates.md#updating-the-core)) |
+| `mtserver health` | Asks the server at `MTSERVER_WS_ADDR` for `/healthz`, on the loopback address when it listens on every interface. Exits with 0 when the server answers 200 within 3 seconds, and with 1 otherwise. The container image uses it as its health check |
+| `mtserver version` | Prints the version of mtserver and of Go; `--version` does the same |
+| `mtserver help` | Prints the commands; `-h` and `--help` do the same |
+
+Any other argument prints the commands and exits with 2, without starting
+anything. The version is also on the `mtserver started` log line.
+
+The supervisor does not restart a core that exits by itself, such as after a
+crash: it exits too, with status 1. Run it under systemd or a container
+restart policy, which starts it again.
+
 ## Configuration
 
 Everything is set through environment variables.
@@ -37,6 +54,7 @@ Everything is set through environment variables.
 | `MTSERVER_ADMIN_ADDR` | off | A loopback address that serves the admin API for game versions ([updates.md](updates.md#admin-api)) |
 | `MTSERVER_HANDOVER_SOCKET` | off | Unix socket path for core updates under `mtserver supervise` ([updates.md](updates.md#updating-the-core)) |
 | `MTSERVER_CORE_COMMAND` | the supervisor's own program | The core command the supervisor runs |
+| `MTSERVER_LOG_LEVEL` | `info` | The least severe messages to log: `debug`, `info`, `warn` or `error`. `debug` includes each session that starts or resumes. Any other value stops the server at startup |
 
 ## Run an example game and a client
 

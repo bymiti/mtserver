@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -13,7 +12,6 @@ import (
 	"time"
 
 	"github.com/bymiti/mtserver/examples/arena/load"
-	"github.com/bymiti/mtserver/internal/testclient"
 )
 
 // The arena example as a game process and as a WASM module.
@@ -77,6 +75,8 @@ func TestArenaUnderLoad(t *testing.T) {
 			envTCPAddr:     "127.0.0.1:0",
 			envWSAddr:      "127.0.0.1:0",
 			envUDPAddr:     "127.0.0.1:0",
+			envAdminToken:  testAdminToken,
+			envAdminAddr:   "127.0.0.1:0",
 			envStoreSocket: filepath.Join(dir, "store.sock"),
 			envGames:       "21:arena:spawn:" + bin + ",22:arena-wasm:wasm:" + module,
 		}), slog.New(slog.NewTextHandler(io.Discard, nil)), func(l listening) { ready <- l })
@@ -96,22 +96,14 @@ func TestArenaUnderLoad(t *testing.T) {
 		}
 	}()
 
+	waitGamesRunning(t, addrs.admin)
+
 	for name, game := range map[string]uint64{"process": arenaProcessGame, "wasm": arenaWASMGame} {
 		t.Run(name, func(t *testing.T) {
-			var r load.Report
-			deadline := time.Now().Add(20 * time.Second)
-			for {
-				r, err = load.Run(t.Context(), load.Config{
-					Addr: addrs.tcp, Game: game, Players: 40, RoomSize: 20,
-					Duration: 2 * time.Second, InputRate: 20,
-				})
-				// A spawned game takes a moment to come up; anything else fails.
-				var se *testclient.ServerError
-				if !errors.As(err, &se) || se.Text != "the game is not running" || time.Now().After(deadline) {
-					break
-				}
-				time.Sleep(200 * time.Millisecond)
-			}
+			r, err := load.Run(t.Context(), load.Config{
+				Addr: addrs.tcp, Game: game, Players: 40, RoomSize: 20,
+				Duration: 2 * time.Second, InputRate: 20,
+			})
 			if err != nil {
 				t.Fatalf("load: %v", err)
 			}

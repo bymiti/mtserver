@@ -73,6 +73,8 @@ func TestTicTacToeWASMEndToEnd(t *testing.T) {
 			envTCPAddr:     "127.0.0.1:0",
 			envWSAddr:      "127.0.0.1:0",
 			envUDPAddr:     "127.0.0.1:0",
+			envAdminToken:  testAdminToken,
+			envAdminAddr:   "127.0.0.1:0",
 			envStoreSocket: storeSock,
 			envGames:       strconv.Itoa(wasmGame) + ":" + wasmName + ":wasm:" + module,
 		}), slog.New(slog.NewTextHandler(io.Discard, nil)), func(l listening) { ready <- l })
@@ -94,6 +96,8 @@ func TestTicTacToeWASMEndToEnd(t *testing.T) {
 			}
 		}
 	}()
+
+	waitGamesRunning(t, addrs.admin)
 
 	tcp := testclient.TCP(addrs.tcp)
 	ws := testclient.WebSocket("ws://" + addrs.ws + "/")

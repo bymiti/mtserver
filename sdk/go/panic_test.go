@@ -219,6 +219,50 @@ func TestDeadRoomIsNotHandedOver(t *testing.T) {
 	}
 }
 
+// sulkyGame is a game whose rooms panic as they close.
+type sulkyGame struct{ closing chan string }
+
+func (g *sulkyGame) Info() Info                              { return Info{Name: "sulky", Version: "1"} }
+func (g *sulkyGame) NewRoom(*Room, any) (RoomHandler, error) { return &sulkyRoom{g: g}, nil }
+
+type sulkyRoom struct {
+	awkwardRoom
+	g *sulkyGame
+}
+
+func (r *sulkyRoom) Closing(reason string) {
+	r.g.closing <- reason
+	panic("no")
+}
+
+// TestPanicInLostRoom panics in the Closing of a room that the next core did
+// not take over. That core does not know the room, so the game must not ask
+// it to close the room.
+func TestPanicInLostRoom(t *testing.T) {
+	game := &sulkyGame{closing: make(chan string, 1)}
+	sock := serveGame(t, game)
+	old := dialCore(t, sock)
+	old.must(1, contract.RoomCreated, map[string]any{"options": nil})
+	old.must(0, contract.Detach, nil)
+	old.close()
+
+	next := dialCore(t, sock)
+	next.must(0, contract.Attach, map[string]any{"rooms": []any{}})
+	select {
+	case reason := <-game.closing:
+		if reason != contract.ReasonGameLost {
+			t.Fatalf("closing for %q, want %q", reason, contract.ReasonGameLost)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the lost room did not close")
+	}
+	select {
+	case m := <-next.host:
+		t.Fatalf("the game sent %s about room %d, want nothing", m.Name, m.Target.ID)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
 // awkwardGame answers with things that cannot be sent.
 type awkwardGame struct{}
 

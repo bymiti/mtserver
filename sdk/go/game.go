@@ -53,7 +53,9 @@ type Game interface {
 // method is called again, Closing included, and a request being handled is
 // answered with an internal error. A panic in a goroutine the game started
 // itself ends the whole process, and one while a lock shared between rooms
-// is held leaves it locked for the others unless a defer unlocks it.
+// is held leaves it locked for the others unless a defer unlocks it. Go's
+// fatal errors, such as two rooms writing one map at the same time, are not
+// panics and end the process too.
 type RoomHandler interface {
 	// Join lets a player in. body is what the client gave to join with,
 	// nil when it gave nothing: the body of its join request without the

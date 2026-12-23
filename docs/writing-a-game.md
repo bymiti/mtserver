@@ -251,13 +251,16 @@ always adds a new record.
 A panic in a room handler ends that room and no other, in a game process as
 in a WASM module. The players get `room.closed` with reason `game_lost`, a
 request being handled fails with `internal`, `Closing` is not called, and the
-game's log has the panic with its stack. In a game process, two kinds of
-panic reach further:
+game's log has the panic with its stack. In a game process, some failures
+reach further:
 
 - A panic in a goroutine that the game started itself ends the process, and
   with it every room. Recover in such a goroutine.
 - A panic while the game holds a lock that rooms share can block the other
   rooms for good. Unlock with `defer`.
+- Go's fatal errors are not panics and cannot be recovered from, so they end
+  the process. The likely one is two rooms using the same map at the same
+  time while one writes to it. Guard what rooms share with a lock.
 
 ## Example games
 

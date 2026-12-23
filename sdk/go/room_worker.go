@@ -160,7 +160,7 @@ func (w *roomWorker) handle(job any) (closed bool) {
 	w.answered = false
 	defer func() {
 		if v := recover(); v != nil {
-			closed = w.panicked(m, v) || !ok
+			closed = w.panicked(m, v)
 		}
 	}()
 	if !ok { // lostJob
@@ -182,7 +182,8 @@ func (w *roomWorker) panicked(m protocol.Message, v any) (closed bool) {
 	if m.Kind == protocol.KindRequest && !w.answered {
 		w.h.reply(m, nil, errGameFailed)
 	}
-	if w.ev.handler == nil || m.Name == contract.RoomClosing {
+	lost := m.Kind == 0
+	if lost || w.ev.handler == nil || m.Name == contract.RoomClosing {
 		return true
 	}
 	if err := w.room.Close(contract.ReasonGameLost); err != nil {

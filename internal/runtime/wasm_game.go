@@ -69,9 +69,9 @@ func (v *version) loadWASM(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	compiled, err := engine.r.CompileModule(ctx, code)
+	compiled, err := engine.compile(ctx, code)
 	if err != nil {
-		return fmt.Errorf("compiling: %w", err)
+		return err
 	}
 	mod := &wasmModule{compiled: compiled}
 	info, err := v.describeWASM(ctx, mod)
@@ -132,10 +132,10 @@ func (v *version) instantiate(mod *wasmModule, id uint64) (*instance, error) {
 	if err != nil {
 		return nil, err
 	}
-	m, err := engine.r.InstantiateModule(ctx, mod.compiled, cfg)
+	m, err := engine.start(ctx, mod.compiled, cfg)
 	in.wake = nil
 	if err != nil {
-		return nil, fmt.Errorf("starting an instance: %w", err)
+		return nil, err
 	}
 	in.mod, in.fn = m, m.ExportedFunction(wasmEvent)
 	return in, nil

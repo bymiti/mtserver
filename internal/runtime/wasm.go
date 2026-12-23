@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -30,9 +31,13 @@ const (
 	wasmEvent = "mtserver_event"
 )
 
-// wasmMaxPages caps the memory of one instance: 4096 pages of 64 KiB,
-// 256 MiB.
-const wasmMaxPages = 4096
+// wasmPagesPerMB is how many of WebAssembly's 64 KiB memory pages make up
+// one MiB.
+const wasmPagesPerMB = 16
+
+// envWASMMemory is the server's setting for Config.WASMMemoryMB, which the
+// errors of a module that may need more name.
+const envWASMMemory = "MTSERVER_WASM_MEMORY_MB"
 
 // errInstanceLost reports a call to a WASM instance that trapped, exited,
 // ran out of time or broke the contract, or had failed before. Its room is
@@ -42,15 +47,16 @@ var errInstanceLost = errors.New("runtime: the game's WASM instance failed")
 // wasmEngine is the wazero runtime the WASM games run on, with the WASI
 // and host modules their instances import.
 type wasmEngine struct {
-	r wazero.Runtime
+	r        wazero.Runtime
+	memoryMB int // the most memory of one instance, in MiB
 }
 
-// newWASMEngine starts the engine, compiling through cache when it is not
-// nil.
-func newWASMEngine(ctx context.Context, cache wazero.CompilationCache) (*wasmEngine, error) {
+// newWASMEngine starts the engine, whose instances get at most memoryMB MiB
+// of memory each, compiling through cache when it is not nil.
+func newWASMEngine(ctx context.Context, cache wazero.CompilationCache, memoryMB int) (*wasmEngine, error) {
 	cfg := wazero.NewRuntimeConfig().
 		WithCloseOnContextDone(true).
-		WithMemoryLimitPages(wasmMaxPages)
+		WithMemoryLimitPages(uint32(memoryMB * wasmPagesPerMB))
 	if cache != nil {
 		cfg = cfg.WithCompilationCache(cache)
 	}
@@ -75,7 +81,32 @@ func newWASMEngine(ctx context.Context, cache wazero.CompilationCache) (*wasmEng
 		_ = r.Close(ctx)
 		return nil, fmt.Errorf("runtime: WASM host module: %w", err)
 	}
-	return &wasmEngine{r: r}, nil
+	return &wasmEngine{r: r, memoryMB: memoryMB}, nil
+}
+
+// compile compiles a module. One that declares more memory than an instance
+// may have fails.
+func (e *wasmEngine) compile(ctx context.Context, code []byte) (wazero.CompiledModule, error) {
+	compiled, err := e.r.CompileModule(ctx, code)
+	if err != nil {
+		// wazero has no error value for this case, only its text.
+		if strings.Contains(err.Error(), "over limit of") {
+			return nil, fmt.Errorf("compiling: the module needs more memory than the %d MiB %s allows: %w", e.memoryMB, envWASMMemory, err)
+		}
+		return nil, fmt.Errorf("compiling: %w", err)
+	}
+	return compiled, nil
+}
+
+// start starts an instance of a compiled module.
+func (e *wasmEngine) start(ctx context.Context, compiled wazero.CompiledModule, cfg wazero.ModuleConfig) (api.Module, error) {
+	m, err := e.r.InstantiateModule(ctx, compiled, cfg)
+	if err != nil {
+		// A module that cannot grow its memory while it starts exits or
+		// traps like one that fails for any other reason.
+		return nil, fmt.Errorf("starting an instance, which may use %d MiB of memory (%s): %w", e.memoryMB, envWASMMemory, err)
+	}
+	return m, nil
 }
 
 func (e *wasmEngine) close() { _ = e.r.Close(context.Background()) }

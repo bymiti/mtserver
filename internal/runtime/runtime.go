@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"sync"
 	"time"
 
@@ -24,6 +25,18 @@ const (
 	DefaultMaxRestartDelay = 30 * time.Second
 	DefaultStopTimeout     = 5 * time.Second
 	DefaultRoomBuffer      = 256
+
+	DefaultMaxRooms           = 10_000
+	DefaultMaxWASMRooms       = 256
+	DefaultMaxRoomsPerSession = 8
+	DefaultWASMMemoryMB       = 64
+)
+
+// Bounds of Config.WASMMemoryMB. WebAssembly cannot address more than the
+// upper one.
+const (
+	MinWASMMemoryMB = 1
+	MaxWASMMemoryMB = 4096
 )
 
 // stableAfter is how long a game connection must last for the restart
@@ -124,6 +137,26 @@ type Config struct {
 	// changes), and the room creations under way for a game. A client
 	// past either bound gets rate_limited.
 	RoomBuffer int
+
+	// The limits below bound how many rooms are open at once, the room
+	// creations under way included. A client that would create one past a
+	// limit gets rate_limited. Joining a room is never refused for them, and
+	// rooms taken over from another core count but are always kept. A
+	// negative value turns a limit off.
+
+	// MaxRooms bounds the rooms of all games together.
+	MaxRooms int
+	// MaxWASMRooms bounds the rooms of all WASM games together, each of
+	// which runs an instance with its own memory inside the core. They count
+	// towards MaxRooms too.
+	MaxWASMRooms int
+	// MaxRoomsPerSession is how many rooms a client session may be in and
+	// still create another.
+	MaxRoomsPerSession int
+
+	// WASMMemoryMB caps the memory of one WASM instance, in MiB, from
+	// MinWASMMemoryMB to MaxWASMMemoryMB. It cannot be turned off.
+	WASMMemoryMB int
 }
 
 func (c Config) withDefaults() (Config, error) {
@@ -143,6 +176,13 @@ func (c Config) withDefaults() (Config, error) {
 	setDefault(&c.MaxRestartDelay, DefaultMaxRestartDelay)
 	setDefault(&c.StopTimeout, DefaultStopTimeout)
 	setDefault(&c.RoomBuffer, DefaultRoomBuffer)
+	setLimit(&c.MaxRooms, DefaultMaxRooms)
+	setLimit(&c.MaxWASMRooms, DefaultMaxWASMRooms)
+	setLimit(&c.MaxRoomsPerSession, DefaultMaxRoomsPerSession)
+	setDefault(&c.WASMMemoryMB, DefaultWASMMemoryMB)
+	if c.WASMMemoryMB < MinWASMMemoryMB || c.WASMMemoryMB > MaxWASMMemoryMB {
+		return c, fmt.Errorf("runtime: Config.WASMMemoryMB is not between %d and %d", MinWASMMemoryMB, MaxWASMMemoryMB)
+	}
 	return c, nil
 }
 
@@ -150,6 +190,15 @@ func setDefault[T comparable](v *T, def T) {
 	var zero T
 	if *v == zero {
 		*v = def
+	}
+}
+
+// setLimit is setDefault for a limit that a negative value turns off, by
+// making it larger than anything it is compared with.
+func setLimit(v *int, def int) {
+	setDefault(v, def)
+	if *v < 0 {
+		*v = math.MaxInt
 	}
 }
 
@@ -167,6 +216,11 @@ type Runtime struct {
 	server     bus.Subscription
 	serverDone chan struct{} // closed once serveServer has returned
 
+	// createMu makes the check of the room limits and the start of a
+	// creation one step. It is taken before any game's or room's mu.
+	createMu  sync.Mutex
+	creations map[*creation]struct{} // the room creations under way
+
 	mu    sync.Mutex
 	users map[string]*user // what the lobby keeps about each session
 	wasm  *wasmEngine      // runs the WASM games; nil until one loads
@@ -180,7 +234,8 @@ func New(cfg Config, specs []Spec) (*Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
-	rt := &Runtime{cfg: cfg, router: router.New(cfg.Bus), users: make(map[string]*user), serverDone: make(chan struct{})}
+	rt := &Runtime{cfg: cfg, router: router.New(cfg.Bus), serverDone: make(chan struct{}),
+		creations: make(map[*creation]struct{}), users: make(map[string]*user)}
 	if rt.server, err = cfg.Bus.Subscribe(bus.Server, cfg.RoomBuffer); err != nil {
 		return nil, err
 	}
@@ -244,7 +299,7 @@ func (rt *Runtime) wasmEngine() (*wasmEngine, error) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	if rt.wasm == nil {
-		e, err := newWASMEngine(context.Background(), rt.cfg.WASMCache)
+		e, err := newWASMEngine(context.Background(), rt.cfg.WASMCache, rt.cfg.WASMMemoryMB)
 		if err != nil {
 			return nil, err
 		}

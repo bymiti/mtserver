@@ -21,6 +21,9 @@ type (
 		e       bus.Envelope
 		session string
 		body    any // what it joins with
+		// creation holds the room's place under the room limits until the
+		// creator has joined or was refused.
+		creation *creation
 	}
 	// playerGone removes the player of an ended session.
 	playerGone struct{ session string }
@@ -234,6 +237,7 @@ func (r *room) event(ev any) *closeRoom {
 	switch ev := ev.(type) {
 	case creatorJoin:
 		joined, eb := r.join(ev.session, ev.body)
+		r.g.rt.endCreation(ev.creation)
 		if eb != nil {
 			r.g.rt.replyError(ev.e, *eb)
 			return &closeRoom{reason: contract.ReasonEmpty}

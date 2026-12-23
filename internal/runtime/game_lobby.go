@@ -23,6 +23,7 @@ const (
 type createSpec struct {
 	options  any
 	settings roomSettings
+	join     any // the body its creator joins with
 }
 
 // startCreate creates a room for the client that sent e, unless the game
@@ -98,12 +99,12 @@ func (g *game) startQuickJoin(e bus.Envelope) {
 		return
 	}
 	a := contract.ReadArgs(e.Message.Body)
-	filtersArg, createArg := a.Any("filters"), a.Any("create")
+	filtersArg, createArg, join := a.Any("filters"), a.Any("create"), a.Any(contract.QuickJoinBody)
 	if a.Err != nil {
 		g.rt.replyError(e, protocol.ErrorBody{Code: protocol.CodeBadRequest, Text: a.Err.Error()})
 		return
 	}
-	qj := quickJoin{e: e, session: session}
+	qj := quickJoin{e: e, session: session, body: join}
 	var err error
 	if qj.filters, err = parseFilters(filtersArg); err == nil && createArg != nil {
 		qj.create, err = quickCreate(createArg, qj.filters)
@@ -156,7 +157,9 @@ func (g *game) quickJoin(ev quickJoin) {
 		g.rt.replyError(ev.e, protocol.ErrorBody{Code: protocol.CodeNotFound, Text: "no open room matches"})
 		return
 	}
-	g.startCreate(ev.e, *ev.create)
+	c := *ev.create
+	c.join = ev.body
+	g.startCreate(ev.e, c)
 }
 
 // pickRoom returns the room a quick join tries next, or nil.

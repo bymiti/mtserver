@@ -4,15 +4,36 @@ import (
 	"context"
 	"crypto/subtle"
 	"errors"
+	"fmt"
 
 	"github.com/bymiti/mtserver/internal/bus"
 	"github.com/bymiti/mtserver/internal/contract"
 	"github.com/bymiti/mtserver/internal/protocol"
 	"github.com/bymiti/mtserver/internal/router"
+	"github.com/bymiti/mtserver/pkg/wire"
 )
 
 // MinAdminTokenLen is the shortest admin token a runtime accepts.
 const MinAdminTokenLen = 16
+
+// MaxRelayBody is the largest encoded body of a message one client sends
+// other clients, by user.message or room.message, in bytes.
+const MaxRelayBody = 8192
+
+// checkRelay checks that a body one client sends others is at most
+// MaxRelayBody bytes and still encodes inside the message that carries it.
+func checkRelay(body any) error {
+	// The array stands for the map the body travels in, which nests it one
+	// level deeper. Its tag and count take two bytes.
+	b, err := wire.Marshal([]any{body})
+	if err != nil {
+		return fmt.Errorf("the message body cannot be sent: %w", err)
+	}
+	if size := len(b) - 2; size > MaxRelayBody {
+		return fmt.Errorf("the message body takes %d bytes, over %d", size, MaxRelayBody)
+	}
+	return nil
+}
 
 // user is what the lobby keeps about one client session.
 type user struct {
@@ -60,6 +81,9 @@ func (rt *Runtime) serverRequest(session string, m protocol.Message) (any, *prot
 		to, body := a.Str("to"), a.Any("body")
 		if a.Err != nil {
 			return nil, fail(protocol.CodeBadRequest, a.Err.Error())
+		}
+		if err := checkRelay(body); err != nil {
+			return nil, fail(protocol.CodeBadRequest, err.Error())
 		}
 		err := rt.toClient(to, contract.ClientUserMessage, map[string]any{"player": session, "body": body})
 		if errors.Is(err, router.ErrNotFound) {

@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"github.com/bymiti/mtserver/internal/bus"
 	"github.com/bymiti/mtserver/internal/contract"
 	"github.com/bymiti/mtserver/internal/protocol"
+	"github.com/bymiti/mtserver/pkg/wire"
 )
 
 func TestParseCreate(t *testing.T) {
@@ -93,7 +95,8 @@ func TestMatches(t *testing.T) {
 		{nil, true},
 		{map[string]any{"map": "forest"}, true},
 		{map[string]any{"map": "forest", "level": uint64(3)}, true},
-		{map[string]any{"level": int64(3)}, false}, // another type
+		{map[string]any{"level": int64(3)}, true}, // the other integer type
+		{map[string]any{"level": 3.0}, false},     // a float
 		{map[string]any{"map": "sea"}, false},
 		{map[string]any{"mode": "ffa"}, false},
 		{map[string]any{"mode": nil}, true},
@@ -203,4 +206,182 @@ func TestAdminNeedsToken(t *testing.T) {
 	if _, err := New(Config{Bus: bus.NewLocal(), Registry: e.reg, AdminToken: "short"}, nil); err == nil {
 		t.Fatal("New accepted a short admin token")
 	}
+}
+
+// TestFiltersMatchAcrossIntegerTypes lists and quick joins rooms with
+// filters whose integers have the other type than the variables'.
+func TestFiltersMatchAcrossIntegerTypes(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		got, want any
+		equal     bool
+	}{
+		{"int and uint", int64(1), uint64(1), true},
+		{"another value", int64(1), uint64(2), false},
+		{"negative", int64(-1), uint64(math.MaxUint64), false},
+		{"past int", int64(math.MinInt64), uint64(1 << 63), false},
+		{"int and float", int64(3), 3.0, false},
+		{"uint and float", uint64(3), 3.0, false},
+		{"float widths", float32(0.5), 0.5, false},
+		{"floats", 0.5, 0.5, true},
+		{"in an array", []any{int64(1), "a"}, []any{uint64(1), "a"}, true},
+		{"longer array", []any{int64(1)}, []any{uint64(1), nil}, false},
+		{"in a map", map[string]any{"a": []any{int64(1)}}, map[string]any{"a": []any{uint64(1)}}, true},
+		{"another key", map[string]any{"a": int64(1)}, map[string]any{"b": uint64(1)}, false},
+		{"null and a missing key", map[string]any{"a": nil}, map[string]any{"b": nil}, false},
+		{"float in an array", []any{int64(1)}, []any{1.0}, false},
+		{"bytes", []byte("ab"), []byte("ab"), true},
+		{"bytes and a string", []byte("ab"), "ab", false},
+		{"array and a map", []any{}, map[string]any{}, false},
+		{"bools", true, false, false},
+	} {
+		if got := matches(map[string]any{"v": tc.got}, map[string]any{"v": tc.want}); got != tc.equal {
+			t.Errorf("%s: %v matches %v = %v, want %v", tc.name, tc.want, tc.got, got, tc.equal)
+		}
+		if got := matches(map[string]any{"v": tc.want}, map[string]any{"v": tc.got}); got != tc.equal {
+			t.Errorf("%s: %v matches %v = %v, want %v", tc.name, tc.got, tc.want, got, tc.equal)
+		}
+	}
+
+	e := startRuntime(t, spawnSpec(socketDir(t), 1, "probe", 0))
+	ada, bob := e.player(t, "ada"), e.player(t, "bob")
+	id := ada.createRoom(1, map[string]any{"room": map[string]any{"vars": map[string]any{"phase": uint64(1)}}})
+	filters := map[string]any{"filters": map[string]any{"phase": int64(1)}}
+	list, _ := wantReply(t, bob.request(bus.Game(1), contract.ClientListRooms, filters)).(map[string]any)
+	if rooms, _ := list["rooms"].([]any); len(rooms) != 1 {
+		t.Fatalf("listed %v, want the room", list)
+	}
+	joined, _ := wantReply(t, bob.request(bus.Game(1), contract.ClientQuickJoin, filters)).(map[string]any)
+	if joined["room"] != id {
+		t.Fatalf("quick joined %v, want room %d", joined, id)
+	}
+}
+
+// fullVars returns a variable set at the limits on depth and values.
+func fullVars() map[string]any {
+	// The rest is the set, the wide array itself, the arrays of the deep
+	// value and what the innermost one holds.
+	wide := make([]any, MaxVarsValues-MaxVarsDepth-2)
+	return map[string]any{"wide": wide, "deep": nested(MaxVarsDepth - 1)}
+}
+
+// TestVariableLimits refuses variables past the limits on depth and values,
+// for rooms and sessions, and lists a full page of rooms at the limits.
+func TestVariableLimits(t *testing.T) {
+	full := fullVars()
+	if d, n := depthOf(full), countValues(full); d != MaxVarsDepth || n != MaxVarsValues {
+		t.Fatalf("the full set has depth %d and %d values, want %d and %d", d, n, MaxVarsDepth, MaxVarsValues)
+	}
+	tooDeep := map[string]any{"deep": nested(MaxVarsDepth)}
+	tooMany := map[string]any{"wide": make([]any, MaxVarsValues-1)}
+
+	e := startRuntime(t, spawnSpec(socketDir(t), 1, "probe", 0))
+	ada := e.player(t, "ada")
+	room := bus.Room(ada.createRoom(1, nil))
+	for _, vars := range []map[string]any{tooDeep, tooMany} {
+		change := map[string]any{"vars": vars}
+		wantError(t, ada.request(bus.Game(1), contract.ClientCreateRoom, map[string]any{"room": change}), protocol.CodeBadRequest)
+		wantError(t, ada.request(room, contract.ClientSetRoomVars, change), protocol.CodeBadRequest)
+		wantError(t, ada.request(bus.Server, contract.ClientSetUserVars, change), protocol.CodeBadRequest)
+	}
+	// Changes that are fine alone must not add up to a set past the limit.
+	half := map[string]any{"a": make([]any, MaxVarsValues/2)}
+	wantReply(t, ada.request(bus.Server, contract.ClientSetUserVars, map[string]any{"vars": half}))
+	wantError(t, ada.request(bus.Server, contract.ClientSetUserVars,
+		map[string]any{"vars": map[string]any{"b": half["a"]}}), protocol.CodeBadRequest)
+	if got := e.rt.userVars("ada"); !reflect.DeepEqual(got, half) {
+		t.Fatalf("a refused change left %v", got)
+	}
+
+	options := map[string]any{"room": map[string]any{"vars": full}}
+	for range MaxListLimit {
+		ada.createRoom(1, options)
+	}
+	reply := ada.request(bus.Game(1), contract.ClientListRooms, map[string]any{
+		"limit": uint64(MaxListLimit), "filters": map[string]any{"deep": full["deep"]},
+	})
+	list, _ := wantReply(t, reply).(map[string]any)
+	if rooms, _ := list["rooms"].([]any); len(rooms) != MaxListLimit {
+		t.Fatalf("listed %d rooms, want %d", len(rooms), MaxListLimit)
+	}
+	// The test's bus carries values as they are; a client gets them encoded.
+	reply.ID = 1
+	if payload, err := reply.Marshal(); err != nil || len(payload) > wire.DefaultMaxFrame {
+		t.Fatalf("a full page takes %d bytes, %v", len(payload), err)
+	}
+}
+
+// TestRelayBodyLimit refuses private and room messages with a body over
+// MaxRelayBody or too deep to relay, and delivers one at the limit.
+func TestRelayBodyLimit(t *testing.T) {
+	e := startRuntime(t, spawnSpec(socketDir(t), 1, "probe", 0))
+	ada, bob := e.player(t, "ada"), e.player(t, "bob")
+	room := bus.Room(ada.createRoom(1, nil))
+	bob.join(room)
+
+	// A string of this length takes one tag and two length bytes more.
+	largest := strings.Repeat("x", MaxRelayBody-3)
+	if b, err := wire.Marshal(largest); err != nil || len(b) != MaxRelayBody {
+		t.Fatalf("the largest body takes %d bytes, %v", len(b), err)
+	}
+	private := func(body any) map[string]any { return map[string]any{"to": "bob", "body": body} }
+	for _, body := range []any{largest + "x", nested(wire.MaxDepth)} {
+		wantError(t, ada.request(bus.Server, contract.ClientUserMessage, private(body)), protocol.CodeBadRequest)
+		wantError(t, ada.request(room, contract.ClientRoomMessage, body), protocol.CodeBadRequest)
+		ada.tell(room, contract.ClientRoomMessage, body)
+		wantError(t, ada.next(), protocol.CodeBadRequest)
+	}
+	bob.quiet(50 * time.Millisecond)
+
+	for _, body := range []any{largest, nested(wire.MaxDepth - 1)} {
+		want := map[string]any{"player": "ada", "body": body}
+		wantReply(t, ada.request(bus.Server, contract.ClientUserMessage, private(body)))
+		wantReply(t, ada.request(room, contract.ClientRoomMessage, body))
+		for _, name := range []string{contract.ClientUserMessage, contract.ClientRoomMessage} {
+			m := bob.expect(name)
+			if !reflect.DeepEqual(m.Body, want) {
+				t.Fatalf("%s arrived changed", name)
+			}
+			m.ID = 1
+			if _, err := m.Marshal(); err != nil {
+				t.Fatalf("%s does not encode for the client: %v", name, err)
+			}
+		}
+		ada.expect(contract.ClientRoomMessage)
+	}
+}
+
+// TestReservedMessageNames refuses messages a game sends its players under
+// the core's names or invalid ones, in the SDK and in the core itself.
+func TestReservedMessageNames(t *testing.T) {
+	refused := []string{"", "room.closed", "room.x", "user.vars.changed", "user.x",
+		strings.Repeat("n", protocol.MaxNameLen+1)}
+	bothKinds(t, func(t *testing.T, spec specFunc) {
+		e := startRuntime(t, spec(1, "probe", 0))
+		ada := e.player(t, "ada")
+		id := ada.createRoom(1, nil)
+		for _, ask := range []string{"send named", "broadcast named"} {
+			for _, name := range refused {
+				wantError(t, ada.request(bus.Room(id), ask, name), protocol.CodeBadRequest)
+			}
+			wantReply(t, ada.request(bus.Room(id), ask, "admin.x"))
+			ada.expect("admin.x")
+		}
+
+		// A game without the SDK reaches the core's own check.
+		g := e.rt.games[0]
+		g.mu.Lock()
+		r := g.rooms[id]
+		g.mu.Unlock()
+		for _, call := range []string{contract.Send, contract.Broadcast} {
+			for _, name := range append(refused, "bad\xff") {
+				_, eb := g.hostCall(r, protocol.Message{Kind: protocol.KindRequest, Target: roomTarget(id), Name: call,
+					Body: map[string]any{"player": "ada", "name": name, "body": nil}})
+				if eb == nil || eb.Code != protocol.CodeBadRequest {
+					t.Fatalf("%s of %q: %v, want bad_request", call, name, eb)
+				}
+			}
+		}
+		ada.quiet(50 * time.Millisecond)
+	})
 }

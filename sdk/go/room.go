@@ -40,16 +40,34 @@ func (r *Room) Context() context.Context { return r.ctx }
 // namespace.
 func (r *Room) Store() *Store { return r.store }
 
+// checkName refuses a message name the server would not pass on.
+func checkName(name string) error {
+	if err := contract.CheckClientName(name); err != nil {
+		return &Error{Code: CodeBadRequest, Message: err.Error()}
+	}
+	return nil
+}
+
 // Send sends a message named name with body to one player of the room.
-// A body too large or too deeply nested to send fails with ErrUnsendable,
-// as with Broadcast, and the game's connection stays up.
+// The name must be valid UTF-8 of 1 to 255 bytes and must not start with
+// "room." or "user.", which the server's own messages use; Send, Broadcast
+// and their unreliable forms refuse any other with an *Error of
+// CodeBadRequest and send nothing. A body too large or too deeply nested
+// to send fails with ErrUnsendable, as with Broadcast, and the game's
+// connection stays up.
 func (r *Room) Send(player, name string, body any) error {
+	if err := checkName(name); err != nil {
+		return err
+	}
 	return r.host.notify(r.id, contract.Send, map[string]any{"player": player, "name": name, "body": body})
 }
 
 // Broadcast sends a message to every player of the room except the
 // players listed in except.
 func (r *Room) Broadcast(name string, body any, except ...string) error {
+	if err := checkName(name); err != nil {
+		return err
+	}
 	args := map[string]any{"name": name, "body": body}
 	if len(except) > 0 {
 		args["except"] = contract.StringsValue(except)
@@ -64,6 +82,9 @@ func (r *Room) Broadcast(name string, body any, except ...string) error {
 // client without a binding, or a message too large for a datagram, gets
 // it over its connection.
 func (r *Room) SendUnreliable(player, name string, body any) error {
+	if err := checkName(name); err != nil {
+		return err
+	}
 	return r.host.notify(r.id, contract.Send,
 		map[string]any{"player": player, "name": name, "body": body, "unreliable": true})
 }
@@ -71,6 +92,9 @@ func (r *Room) SendUnreliable(player, name string, body any) error {
 // BroadcastUnreliable sends a message to every player of the room except
 // the players listed in except, unreliably, as SendUnreliable does.
 func (r *Room) BroadcastUnreliable(name string, body any, except ...string) error {
+	if err := checkName(name); err != nil {
+		return err
+	}
 	args := map[string]any{"name": name, "body": body, "unreliable": true}
 	if len(except) > 0 {
 		args["except"] = contract.StringsValue(except)
@@ -108,7 +132,10 @@ func (r *Room) CancelTimer(id uint64) (bool, error) {
 
 // SetVars changes the room's variables, which clients see in room lists
 // and use to find rooms. A nil value deletes a variable. The room's
-// players are told what changed.
+// players are told what changed. The server refuses a change past its
+// limits on variables, 2048 encoded bytes, 8 levels of nesting and 128
+// values among them, and changes nothing; it logs the refusal, which
+// SetVars does not return.
 func (r *Room) SetVars(vars map[string]any) error {
 	return r.host.notify(r.id, contract.SetRoomVars, map[string]any{"vars": vars})
 }

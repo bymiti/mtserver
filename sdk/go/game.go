@@ -36,10 +36,18 @@ type Game interface {
 // concurrently. A player is named by the ID of the client session it plays
 // from.
 type RoomHandler interface {
-	// Join lets a player in. Its result goes to the joining client; an
-	// error keeps the player out.
-	Join(player string) (any, error)
-	// Leave tells the room a player left or disconnected for good.
+	// Join lets a player in. body is what the client gave to join with,
+	// nil when it gave nothing: the body of its join request without the
+	// room's password, the options it created the room with, or the join
+	// value of its quick join. The player ID is anonymous, so a game that
+	// must know who plays has clients put a signed token in body and
+	// checks it here. The result goes to the joining client; an error keeps
+	// the player out.
+	Join(player string, body any) (any, error)
+	// Leave tells the room a player left or disconnected for good. It is
+	// also called for a player whose Join took longer than the server
+	// waits, even when Join refused the player, so it must ignore a player
+	// that is not in the room.
 	Leave(player string)
 	// Message handles a player's message. When the client sent a request,
 	// the result or error answers it; otherwise both are dropped.

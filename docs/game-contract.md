@@ -25,7 +25,8 @@ the same messages.
   path in `MTSERVER_STORE_SOCKET` ([architecture.md](architecture.md#store-api)).
   Its keys live in the namespace of its name.
 
-Players are named by the ID of the client session they play from.
+Players are named by the ID of the client session they play from, which says
+nothing about who they are; see [Identifying players](#identifying-players).
 
 ## Describe
 
@@ -53,18 +54,26 @@ Sent by the core to the game. All but `game.describe`, `game.detach` and
 | Name | Kind | Body | Answer |
 |---|---|---|---|
 | `room.created` | request | `options`: the body of the client's `room.create` | null; an error refuses the room |
-| `player.joined` | request | `player` | any value, which the joining client gets; an error keeps the player out |
+| `player.joined` | request | `player`, `body`: what the client gave to join with | any value, which the joining client gets; an error keeps the player out |
 | `player.left` | message | `player` | |
 | `player.message` | request or message | `player`, `name`, `body` | when the client sent a request, the answer goes back to it |
 | `tick` | message | `tick` (uint, from 1), `messages`: array of `{player, name, body}` | |
 | `timer` | message | `timer` (uint), `name` | |
-| `room.closing` | request | `reason` | null, once the game has saved what it must |
+| `room.closing` | request, or message after a creation that timed out | `reason` | null, once the game has saved what it must |
 | `room.sync` | request | null | null, once the game has handled every event about the room sent before |
 | `game.detach` | request, no target | null | null |
 | `game.attach` | request, no target | `rooms`: array of room IDs | `rooms`: the room IDs the game kept |
 
 - A player is in the room while the game handles its `player.joined`, so
   what the game sends it meanwhile reaches it; a refused player is taken out.
+- **Join body.** `body` is always present, and null when the client gave
+  nothing. It comes from the request that brought the player in:
+  - `room.join`: the request's body. When that is a map, the core takes the
+    key `password` out of it, as that key is reserved for the room's password.
+  - `room.create`: the same options `room.created` got, without the room's
+    settings.
+  - `room.quick_join`: the value under the request's key `join`, whether the
+    client joined a room that was open or one created for it.
 - `player.left` follows a client's `room.leave` and the end of a client
   session. A session that drops but may still resume has not ended.
 - **Ticks.** A game with `tick_ms` above 0 gets one `tick` per room per
@@ -72,10 +81,25 @@ Sent by the core to the game. All but `game.describe`, `game.detach` and
   arrive in that tick's `messages`, in order, instead of as
   `player.message`; requests still arrive at once as `player.message`. A
   game with no ticks reacts to messages and timers only.
+- **Late answers.** The core waits 10 s for the answer to a request. When a
+  game process answers later, the core has already told the client that the
+  request failed, and it undoes what the game may still do:
+  - After `room.created`, it sends `room.closing` with reason `closed` as a
+    message, which takes no answer. A game must accept `room.closing` as a
+    message as well as a request, and close the room.
+  - After `player.joined`, it sends `player.left`. A game must take the
+    player out if it let the player in, and ignore a `player.left` for a
+    player it does not have.
+
+  Both arrive after the request they undo, so a game that handles a room's
+  events in order needs nothing more. A WASM instance that runs out of time is
+  stopped instead ([WASM modules](#wasm-modules)).
 - **Size.** An event must fit the connection's frame limit once encoded.
-  When a client's message would not, as a `player.message` or as the
-  `options` of `room.created`, or nests too deeply once wrapped, the client
-  gets `bad_request` and nothing reaches the game. A tick takes a one-way
+  When a client's message would not, as a `player.message`, as the
+  `options` of `room.created` or as the `body` of `player.joined`, or nests
+  too deeply once wrapped, the client gets `bad_request` and the event does
+  not reach the game. When it is the creator's `player.joined`, the room that
+  was just created closes. A tick takes a one-way
   message only while the tick still fits the frame limit and the
   encoding's value limit; past either, the sender gets `rate_limited` for
   that message and may send it again after the tick.
@@ -104,7 +128,10 @@ room of this game that is open.
 | `room.vars.set` | message | `vars`: the change to the room's variables ([lobby.md](lobby.md#variables)) | |
 
 - `send` and `broadcast` reach the players as messages from the room, with
-  the given name and body.
+  the given name and body. The name must be valid UTF-8 of 1 to 255 bytes and
+  must not start with `room.` or `user.`, which the core's own messages from a
+  room use, such as `room.closed`; any other name is a `bad_request`. The Go
+  SDK refuses such a name before it sends anything.
 - With `unreliable` true, a player whose client has bound UDP gets the
   message in a datagram when it fits ([protocol.md](protocol.md#datagrams)),
   and any other player gets it on its connection. Such a message may be
@@ -130,12 +157,13 @@ Clients reach games and rooms through the gateway, with these requests:
 | Name | Target | Body | Reply |
 |---|---|---|---|
 | `room.create` | the game | any value: the room's options | `room` (uint), `joined`: the game's answer to the creator's join |
-| `room.join` | the room | any | the game's answer to the join |
+| `room.join` | the room | any; in a map, the key `password` is the core's | the game's answer to the join |
 | `room.leave` | the room | any | null |
 
 A `room.create` map may also carry the room's settings, a `room.join` a
 password, and the core answers more requests about rooms itself:
-[lobby.md](lobby.md) covers them. The game never sees the settings.
+[lobby.md](lobby.md) covers them. The game never sees the settings or the
+password.
 
 Every other request or message a member sends to a room reaches the game as
 `player.message` (or in a `tick`), except names starting with `room.`,
@@ -149,6 +177,27 @@ room with body `{reason}`: the game's reason, `empty`, `shutdown` or
 `game_lost`. The core sends the game `room.closing` first, except when the
 game is lost.
 
+## Identifying players
+
+`player` is the ID of an anonymous session. The server has no accounts and no
+login, a player who starts a new session gets a new ID, and other clients see
+the IDs, so an ID proves nothing about who plays. A game that must know, such
+as one that saves progress, checks it when the player joins:
+
+1. The player logs in to the game's own service, which gives the client a
+   signed token that names the account and expires soon.
+2. The client sends the token in the join body: in the body of `room.join`, in
+   the options of `room.create`, or under `join` in `room.quick_join`.
+3. The game verifies the signature and the expiry when it handles
+   `player.joined`. It refuses a player whose token is missing or wrong with a
+   `forbidden` error, and otherwise remembers which account the player ID
+   stands for while the player is in the room.
+4. The game keys what it saves by the verified account, never by `player`.
+
+A WASM game can do this too, although it has no network: verifying a signature
+needs only the token, a clock, which the instance has, and the public key,
+which can be built into the module or set in its environment.
+
 ## WASM modules
 
 A WASM game is a WASI preview 1 reactor module. The core compiles it once,
@@ -157,8 +206,8 @@ per room, from `room.created` until the room closes. The Go SDK builds one
 with `GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared`.
 
 The module exports `_initialize()`, which the core calls once when an
-instance starts, and `gopher_event(size i32)`, which handles one event, or
-the describe request, of `size` bytes. It imports from module `gopher`:
+instance starts, and `mtserver_event(size i32)`, which handles one event, or
+the describe request, of `size` bytes. It imports from module `mtserver`:
 
 | Import | Signature | |
 |---|---|---|
@@ -170,7 +219,7 @@ the describe request, of `size` bytes. It imports from module `gopher`:
   the same frame limit, each side numbering what it sends from 1.
 - During an event the module reads it with `recv`, makes host and store
   calls, which are answered at once, and answers a request by sending its
-  reply or error before `gopher_event` returns. Host and store calls work
+  reply or error before `mtserver_event` returns. Host and store calls work
   only during an event.
 - A store request that names a game must name this one: a WASM game reaches
   only its own namespace. Player records, shared by every game, and match

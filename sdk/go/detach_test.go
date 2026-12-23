@@ -37,7 +37,7 @@ type keepRoom struct {
 	closed chan closing
 }
 
-func (k *keepRoom) Join(string) (any, error)                   { return k.id, nil }
+func (k *keepRoom) Join(string, any) (any, error)              { return k.id, nil }
 func (k *keepRoom) Leave(string)                               {}
 func (k *keepRoom) Message(_, _ string, body any) (any, error) { return body, nil }
 func (k *keepRoom) Closing(reason string)                      { k.closed <- closing{k.id, reason} }

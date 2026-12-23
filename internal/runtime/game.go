@@ -202,7 +202,7 @@ func (g *game) serveBus() {
 				g.rt.replyError(e, protocol.ErrorBody{Code: protocol.CodeBadRequest, Text: err.Error()})
 				continue
 			}
-			g.startCreate(e, createSpec{options: options, settings: settings})
+			g.startCreate(e, createSpec{options: options, settings: settings, join: options})
 		case m.Kind == protocol.KindRequest && m.Name == contract.ClientListRooms:
 			g.listRooms(e)
 		case m.Kind == protocol.KindRequest && m.Name == contract.ClientQuickJoin:
@@ -268,6 +268,10 @@ func (g *game) createRoom(e bus.Envelope, c createSpec) {
 	if _, err := lnk.call(ctx, roomTarget(id), contract.RoomCreated, map[string]any{"options": c.options}); err != nil {
 		if inst != nil {
 			inst.close()
+		} else if unanswered(err) {
+			// The game may still open the room, which no one would use or
+			// close. It handles this message after the creation.
+			_ = lnk.notify(roomTarget(id), contract.RoomClosing, map[string]any{"reason": contract.ReasonClosed})
 		}
 		g.rt.replyError(e, g.errorFor(err))
 		return
@@ -280,7 +284,7 @@ func (g *game) createRoom(e bus.Envelope, c createSpec) {
 		return
 	}
 	r := newRoom(g, v, lnk, info, id, sub, c.settings)
-	r.creator = &creatorJoin{e: e, session: session}
+	r.creator = &creatorJoin{e: e, session: session, body: c.join}
 	if inst != nil {
 		r.release = inst.close
 	}
@@ -354,6 +358,13 @@ func (g *game) sessionEnded(session string) {
 			r.events.push(playerGone{session: session})
 		}
 	}
+}
+
+// unanswered reports whether err is that of a call the game did not answer
+// in time, though its link still works: the game may handle the call yet.
+func unanswered(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) &&
+		!errors.Is(err, errConnLost) && !errors.Is(err, errInstanceLost)
 }
 
 // errorFor turns a failed call to the game into the error a client gets.
@@ -435,6 +446,9 @@ func (g *game) hostCall(r *room, m protocol.Message) (body any, eb *protocol.Err
 	switch m.Name {
 	case contract.Send:
 		player, name, body, unreliable := a.Str("player"), a.Str("name"), a.Any("body"), a.OptBool("unreliable")
+		if a.Err == nil {
+			a.Err = contract.CheckClientName(name)
+		}
 		if a.Err != nil {
 			return nil, fail(protocol.CodeBadRequest, a.Err.Error())
 		}
@@ -443,6 +457,9 @@ func (g *game) hostCall(r *room, m protocol.Message) (body any, eb *protocol.Err
 		}
 	case contract.Broadcast:
 		name, body, except, unreliable := a.Str("name"), a.Any("body"), a.Strings("except"), a.OptBool("unreliable")
+		if a.Err == nil {
+			a.Err = contract.CheckClientName(name)
+		}
 		if a.Err != nil {
 			return nil, fail(protocol.CodeBadRequest, a.Err.Error())
 		}

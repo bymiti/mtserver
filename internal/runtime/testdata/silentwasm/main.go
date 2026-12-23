@@ -14,21 +14,21 @@ import (
 	"github.com/bymiti/mtserver/internal/protocol"
 )
 
-//go:wasmimport gopher recv
+//go:wasmimport mtserver recv
 func hostRecv(ptr unsafe.Pointer)
 
-//go:wasmimport gopher send
+//go:wasmimport mtserver send
 func hostSend(ptr unsafe.Pointer, size uint32) uint32
 
-// The server calls gopherEvent through its export, which the unused
+// The server calls handleEvent through its export, which the unused
 // linter does not count as a use.
-var _ = gopherEvent
+var _ = handleEvent
 
 // lastID is the ID of the last message the module sent.
 var lastID uint64
 
-//go:wasmexport gopher_event
-func gopherEvent(size uint32) {
+//go:wasmexport mtserver_event
+func handleEvent(size uint32) {
 	buf := make([]byte, size)
 	hostRecv(unsafe.Pointer(&buf[0]))
 	m, err := protocol.Unmarshal(buf)

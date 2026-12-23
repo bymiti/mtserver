@@ -31,9 +31,9 @@ type heldRoom struct {
 	held bool
 }
 
-func (h *heldRoom) Join(string) (any, error) { return nil, nil }
-func (h *heldRoom) Leave(string)             {}
-func (h *heldRoom) Closing(string)           {}
+func (h *heldRoom) Join(string, any) (any, error) { return nil, nil }
+func (h *heldRoom) Leave(string)                  {}
+func (h *heldRoom) Closing(string)                {}
 func (h *heldRoom) Message(_, name string, body any) (any, error) {
 	if name == "echo" {
 		return body, nil

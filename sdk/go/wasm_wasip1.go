@@ -24,13 +24,13 @@ import (
 
 // Imports from the server's host module.
 //
-//go:wasmimport gopher recv
+//go:wasmimport mtserver recv
 func hostRecv(ptr unsafe.Pointer)
 
-//go:wasmimport gopher send
+//go:wasmimport mtserver send
 func hostSend(ptr unsafe.Pointer, size uint32) uint32
 
-//go:wasmimport gopher store
+//go:wasmimport mtserver store
 func hostStore(ptr unsafe.Pointer, size uint32) uint32
 
 // module is the state of this instance: the game and its one room.
@@ -50,16 +50,16 @@ func Register(game Game) {
 	module.logger = slog.Default()
 }
 
-// The server calls gopherEvent through its export, which the unused
+// The server calls handleEvent through its export, which the unused
 // linter does not count as a use; this reference lets the lint of WASM
 // builds see the code the export reaches.
-var _ = gopherEvent
+var _ = handleEvent
 
-// gopherEvent handles one event from the server, of size bytes, which the
+// handleEvent handles one event from the server, of size bytes, which the
 // server copies in through recv.
 //
-//go:wasmexport gopher_event
-func gopherEvent(size uint32) {
+//go:wasmexport mtserver_event
+func handleEvent(size uint32) {
 	buf := make([]byte, size)
 	if size > 0 {
 		hostRecv(unsafe.Pointer(&buf[0]))

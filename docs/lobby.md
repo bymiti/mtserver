@@ -22,7 +22,8 @@ are named by their session ID.
 
 A `room.create` body that is a map may carry the room's settings under the
 key `room`. The game gets the rest of the map as the room's options, so it
-never sees the settings, the password included.
+never sees the settings, the password included. The creator joins the room
+with those options as its join body ([game-contract.md](game-contract.md#events)).
 
 | Key | Type | Meaning |
 |---|---|---|
@@ -35,7 +36,9 @@ A bad setting gets `bad_request`.
 - **Join.** `room.join` takes `{password}` for a room with one. A wrong
   password gets `forbidden` with `details` `{"reason": "password"}`, a full
   room `forbidden` with `{"reason": "full"}`, both before the game hears of
-  the player. The creator needs no password.
+  the player. The creator needs no password. Anything else in the body, or a
+  body that is not a map, goes to the game as the player's join body, without
+  the key `password`, which is reserved for the core.
 - **Owner.** The player in the room longest is its owner: the creator,
   who always joins first, then, when the owner leaves, the player who
   joined next.
@@ -48,7 +51,7 @@ Only players in the room may send these; others get `forbidden`.
 | Name | Body | Reply | |
 |---|---|---|---|
 | `room.info` | null | the room's [summary](#room-list), `game` (uint) and `members`: array of `{player, vars}` in the order they joined, with each player's user variables | |
-| `room.message` | any | null | Every player in the room, the sender included, gets the message `room.message` from the room with `{player, body}` |
+| `room.message` | any, at most 8192 bytes encoded | null | Every player in the room, the sender included, gets the message `room.message` from the room with `{player, body}` |
 | `room.vars.set` | `vars` | null | Owner only. See [Variables](#variables) |
 | `room.settings` | optional `capacity` (uint), optional `password` | null | Owner only. Capacity 0 removes the limit and an empty password removes the password. A capacity below the players in the room lets no one in until enough have left |
 
@@ -87,6 +90,8 @@ null deletes one.
 | Variables in one set | 32 |
 | Name | 1 to 64 bytes |
 | Encoded size of a set, and of a change | 2048 bytes |
+| Nesting of a set, and of a change | 8 levels, the set itself being the first |
+| Values in a set, and in a change | 128, counting the set itself and every nested value, but not the keys of maps |
 
 A change past a limit, or that is not a map, gets `bad_request` and changes
 nothing.
@@ -115,6 +120,7 @@ start.
 |---|---|---|
 | `filters` | map, optional | Variables the room must hold ([Filters](#filters)) |
 | `create` | a `room.create` body, optional | When no room fits, create one from it, with the filters' values among its variables so it matches them |
+| `join` | any, optional | The player's join body, which the game gets when it lets the player in, whether the room was open or is created. Null when missing |
 
 The reply is `{room, joined}`, as for `room.create`. A room that fills or
 closes before the client gets in, or whose game refuses the player with
@@ -128,21 +134,36 @@ quick join alike; past that, the request gets `rate_limited`.
 
 ### Filters
 
-A filter map names variables and the values they must hold, of the same
-type: uint 3 does not match int 3. A null value means the variable must not
-be set.
+A filter map names variables and the values they must hold. A null value
+means the variable must not be set.
+
+Values match when they have the same type and are equal, with one exception:
+an int and a uint of the same value match, at the top and inside arrays and
+maps. An integer never matches a float, not even 3 and 3.0, and some
+languages, JavaScript among them, turn a whole float into an integer when they
+send it back. So use integers, strings and booleans for the variables that
+filters look at.
 
 ## Messages
 
 | Name | Target | Body | Reply |
 |---|---|---|---|
-| `user.message` | the server | `to` (a player), `body` | null; `not_found` when `to` has no live session |
+| `user.message` | the server | `to` (a player), `body`: any, at most 8192 bytes encoded | null; `not_found` when `to` has no live session |
 | `admin.login` | the server | `token` | null; `forbidden` for a wrong token |
 | `admin.broadcast` | the server | `body` | `sent` (uint): how many sessions it reached; `forbidden` unless the session is an admin |
 
 - **Private messages.** `to` gets the message `user.message` from the
   server with `{player, body}`, `player` being the sender. It may be sent as
   a one-way message too.
+- **Limits.** A `user.message` or `room.message` whose body is over 8192
+  bytes encoded, or nests too deeply to relay, gets `bad_request` and reaches
+  no one.
+- **Best effort.** The messages one client causes for others, `user.message`,
+  `room.message`, `room.vars.changed` and `user.vars.changed`, are dropped
+  for a client that is far behind in reading or acknowledging what the server
+  sent it. The null reply to a sender says that the server took the message,
+  not that it was delivered. A client that resumed after a long gap reads
+  `room.info` again to learn the current variables.
 - **Admin broadcasts.** A session becomes an admin by logging in with the
   token in `MTSERVER_ADMIN_TOKEN`, at least 16 bytes long, and stays one
   until it ends; an update hands that over to the next core, but a session

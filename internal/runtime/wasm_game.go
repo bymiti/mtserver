@@ -96,7 +96,7 @@ func (v *version) describeWASM(ctx context.Context, mod *wasmModule) (gameInfo, 
 		return gameInfo{}, fmt.Errorf("the module does not export %s(); build it as a WASI reactor (-buildmode=c-shared)", wasmInit)
 	}
 	if f := exports[wasmEvent]; f == nil || !slices.Equal(f.ParamTypes(), []api.ValueType{api.ValueTypeI32}) || len(f.ResultTypes()) != 0 {
-		return gameInfo{}, fmt.Errorf("the module does not export %s(i32)", wasmEvent)
+		return gameInfo{}, fmt.Errorf("the module does not export %s(i32); rebuild it with the current SDK", wasmEvent)
 	}
 	in, err := v.instantiate(mod, 0)
 	if err != nil {

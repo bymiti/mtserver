@@ -1,0 +1,30 @@
+{
+  "name": "mtserver-client",
+  "version": "0.2.0-alpha.1",
+  "private": true,
+  "description": "JavaScript client for mtserver, a multiplayer game server",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bymiti/mtserver.git",
+    "directory": "sdk/js"
+  },
+  "type": "module",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "files": [
+    "src"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "lint": "eslint --max-warnings 0 .",
+    "test": "node --test --test-timeout=30000 \"test/*.test.js\""
+  },
+  "devDependencies": {
+    "eslint": "^10.17.0",
+    "eslint-plugin-jsdoc": "^65.9.2"
+  }
+}

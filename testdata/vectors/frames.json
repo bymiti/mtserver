@@ -1,0 +1,15 @@
+[
+  {"name": "frame around the string hi", "hex": "000000040007026869", "value": {"payload": "07026869"}},
+  {"name": "empty payload", "hex": "0000000000", "value": {"payload": ""}},
+  {"name": "payload of 256 bytes", "hex": "0000010000abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab", "value": {"payload": "abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab"}},
+  {"name": "compressed payload", "hex": "0000000701637748a4100000", "value": {"payload": "074061616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161", "deflate": true}},
+  {"name": "empty input", "hex": "", "invalid": true},
+  {"name": "header cut short", "hex": "00000000", "invalid": true},
+  {"name": "length past the data", "hex": "000000030061", "invalid": true},
+  {"name": "data past the length", "hex": "00000001006162", "invalid": true},
+  {"name": "reserved flag bit 1", "hex": "000000010278", "invalid": true},
+  {"name": "reserved flag bit 7", "hex": "000000018078", "invalid": true},
+  {"name": "reserved flag beside deflate", "hex": "000000010378", "invalid": true},
+  {"name": "length over the default limit", "hex": "001000010000", "invalid": true},
+  {"name": "largest length", "hex": "ffffffff0000", "invalid": true}
+]

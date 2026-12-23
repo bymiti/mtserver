@@ -65,3 +65,74 @@ jobs:
         env:
           CGO_ENABLED: "1"
         run: go test -race -count=1 ./...
+
+  js:
+    name: JavaScript client (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: mtserver
+          POSTGRES_PASSWORD: mtserver
+          POSTGRES_DB: mtserver
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U mtserver -d mtserver"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:8
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    defaults:
+      run:
+        working-directory: sdk/js
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+          cache-dependency-path: sdk/js/package-lock.json
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - name: Install
+        run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Test
+        run: npm test
+      - name: Test against a server
+        working-directory: .
+        env:
+          CGO_ENABLED: "0"
+          MTSERVER_POSTGRES_URL: postgres://mtserver:mtserver@localhost:5432/mtserver?sslmode=disable
+          MTSERVER_REDIS_URL: redis://localhost:6379/0
+          MTSERVER_WS_ADDR: 127.0.0.1:7301
+        run: |
+          dir="$(mktemp -d)"
+          go build -o "$dir/" ./cmd/mtserver ./examples/tictactoe/cmd/tictactoe
+          export MTSERVER_STORE_SOCKET="$dir/store.sock"
+          export MTSERVER_GAMES="1:tictactoe:spawn:$dir/tictactoe"
+          "$dir/mtserver" 2>"$dir/log" &
+          server=$!
+          trap 'kill "$server"; wait "$server" || true; cat "$dir/log"' EXIT
+          # The server listens before the game it starts has connected, and
+          # refuses to create rooms until then.
+          for _ in $(seq 60); do
+            if grep -q 'msg="game connected"' "$dir/log"; then break; fi
+            kill -0 "$server"
+            sleep 0.5
+          done
+          cd sdk/js
+          MTSERVER_TEST_WS_URL=ws://127.0.0.1:7301 npm test

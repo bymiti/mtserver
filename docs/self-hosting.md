@@ -103,7 +103,8 @@ each game. What the file sets up:
   [in place](#update-in-place). The supervisor exits when the server crashes,
   and `restart` starts the container again.
 - **`stop_grace_period`** gives games the time to save while their rooms close.
-  Docker's default of 10 seconds can cut that short.
+  A stop takes about 15 seconds when a game hangs, and Docker's default of 10
+  seconds would cut that short.
 - **`/run/mtserver`** holds the Unix sockets for the store, the handover and the
   games. The image's user, 65532, owns it, and a new named volume takes that
   over. A directory of the host mounted there has to belong to that user.

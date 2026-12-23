@@ -47,10 +47,10 @@ draining, running, rooms}`: `location` is `process:<socket>` or
 `wasm:<path>`, `current` marks the version new rooms start on, and `rooms`
 lists its open rooms. Errors carry `{error}`: 401 without the token, 400
 for a bad request, 404 for an unknown game or version, 409 for unloading
-the current version or one that is still loading, or for loading one while the core shuts down or hands
-over, and 422 when the new version does not come up. A version still
-loading when a handover begins is not handed over: it stops, and the load
-answers 409.
+the current version or one that is still loading, or for loading one while
+the core shuts down or hands over, and 422 when the new version does not
+come up. A version still loading when a handover begins is not handed over:
+it stops, and the load answers 409.
 
 ```sh
 curl -H "Authorization: Bearer $MTSERVER_ADMIN_TOKEN" \

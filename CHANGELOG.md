@@ -21,6 +21,7 @@ Games:
 - **`room.closing` may come as a one-way message**, and `player.left` for a player that is not in the room. They undo a creation or a join that the game answered too late.
 - **Environment.** Game processes no longer inherit `MTSERVER_POSTGRES_URL`, `MTSERVER_REDIS_URL`, `MTSERVER_ADMIN_TOKEN`, `MTSERVER_ADMIN_ADDR`, `MTSERVER_HANDOVER_SOCKET`, `MTSERVER_TAKE_OVER` and `MTSERVER_CORE_COMMAND`.
 - **WASM memory.** One instance gets at most 64 MiB instead of 256 MiB (`MTSERVER_WASM_MEMORY_MB`).
+- **Calls in `NewRoom`.** In the Go SDK, host calls other than `Log` and `Store` fail with `sdk.ErrNotOpen` until the room's first `Join`, because the server has not opened the room yet. Set the first variables and timers there.
 - **Hung games.** In a core update, a room whose game does not answer closes with `game_lost`, after at most 15 seconds for all games together.
 
 Clients:
@@ -28,10 +29,10 @@ Clients:
 - **Message size.** The server accepts messages of up to 64 KiB instead of 1 MiB (`MTSERVER_MAX_FRAME`), and 8 KiB for the first one. The welcome says the limit.
 - **Full servers.** The server takes at most 10,000 connections and 20,000 sessions (`MTSERVER_MAX_CONNS`, `MTSERVER_MAX_SESSIONS`). Past that it closes a new TCP connection, answers a WebSocket upgrade with 503, or a hello with `rate_limited`.
 - **UDP.** A client has to answer `udp.challenge` with `udp.confirm` before it gets `udp.pong`, or state in datagrams. One that does not gets everything over its connection.
-- **Pace.** The server reads at most 100 messages and 256 KiB a second from one connection, with bursts above that.
-- **Unacknowledged messages.** The server sends pings, which a client must answer. One that falls behind misses messages that other clients caused.
+- **Pace.** The server reads at most 100 messages and 256 KiB a second from one connection, with bursts above that. WebSocket's own pings and pongs count as messages, and a compressed message counts with the larger of its two sizes. A client that stays over the pace for more than a second, and falls behind with its acknowledgements, has messages refused with `rate_limited`.
+- **Unacknowledged messages.** The server sends pings, which a client must answer. One that falls behind misses messages that other clients caused. A session ends when it has more than 4 MiB unacknowledged, instead of 16 MiB. When all sessions together hold more than 512 MiB (`MTSERVER_REPLAY_MEMORY_MB`), those that hold the most end first, whether or not their client is connected.
 - **Busy rooms.** A message to a room that stays busy fails with `rate_limited` after 1 second, instead of `internal` after 10.
-- **Variables.** A set of room or user variables, and a change to one, nests at most 8 levels and holds at most 128 values.
+- **Variables.** A set of room or user variables, and a change to one, nests at most 8 levels and holds at most 128 values. The filters of `room.list` and `room.quick_join` have the same limits as a set of variables, 32 names and 2048 bytes among them.
 - **Relayed messages.** The body of `room.message` and `user.message` is at most 8192 bytes.
 - **Rooms.** A client that is in 8 rooms cannot create another, and the server opens at most 10,000 rooms, 256 of them WASM rooms. Past that, creating one gets `rate_limited`.
 - **Large rooms.** `room.info` leaves out the variables of some players when there are too many, and then has `vars_omitted`.
@@ -56,12 +57,16 @@ Command line:
 - An answer that a game cannot send reaches the client as "the game's answer could not be sent; see the game's log".
 - An int and a uint of the same value match in room filters.
 - The server logs a warning when it refuses a browser page's origin.
+- The admin API answers 409 to unloading a version that is still loading.
 
 ### Fixed
 
 - Running out of file descriptors no longer stops the server.
 - A client that floods others with messages no longer ends their sessions.
 - Variables of clients, many rooms or one hung game no longer make a core update fail.
+- Players get `room.closed` with reason `shutdown` when the server stops for a full restart, at once or when they resume.
+- A hung game no longer holds up a stop of the server for longer than about 15 seconds.
+- A game that connects to the store socket during a core update reaches the new core.
 - Plain HTTP connections to the WebSocket port no longer stay open for good.
 - The server no longer sends a room's state to a UDP address that the client has not confirmed.
 

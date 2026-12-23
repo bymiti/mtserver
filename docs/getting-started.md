@@ -71,8 +71,8 @@ whole number, and any other value stops the server at startup.
 | `MTSERVER_MAX_FRAME` | `65536` | Bytes in one message from a client, from 4096 to 16777216 | The memory and time one message costs |
 | `MTSERVER_MAX_CONNS` | `10000` | Client connections at once, over TCP and WebSocket together | File descriptors and memory |
 | `MTSERVER_MAX_SESSIONS` | `20000` | Sessions at once, with those whose client may still resume | Memory, and entries in Redis |
-| `MTSERVER_MESSAGE_RATE` | `100` | Messages a second on one connection, with bursts of twice that. The server reads a faster client more slowly | CPU time, and the games |
-| `MTSERVER_BYTE_RATE` | `262144` | Bytes a second on one connection, after decompression, with bursts of four times that | CPU time and traffic |
+| `MTSERVER_MESSAGE_RATE` | `100` | Messages a second on one connection, with bursts of twice that. WebSocket's own ping and pong frames count too. The server reads a faster client more slowly, and refuses messages with `rate_limited` once one that stays over the rate falls behind ([protocol.md](protocol.md#limits-on-a-client)) | CPU time, and the games |
+| `MTSERVER_BYTE_RATE` | `262144` | Bytes a second on one connection, with bursts of four times that. A message counts with its size before or after decompression, whichever is larger | CPU time and traffic |
 | `MTSERVER_REPLAY_MEMORY_MB` | `512` | MiB of messages kept for clients that have not acknowledged them, over all sessions. Past it, the sessions that hold the most end | Memory |
 | `MTSERVER_MAX_ROOMS` | `10000` | Rooms open at once, over all games | The memory of the core and the games |
 | `MTSERVER_MAX_WASM_ROOMS` | `256` | Rooms of WASM games open at once, over all of them. They count towards `MTSERVER_MAX_ROOMS` too | The memory of the core, where each such room runs |

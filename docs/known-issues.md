@@ -33,7 +33,9 @@ Limits of mtserver as it is built today.
   message, and the memory it keeps for replays and for each WASM room
   ([getting-started.md](getting-started.md#limits)). But one machine may open
   every connection or session the server allows, or fill the rooms from many
-  sessions, and lock others out. For a public server, limit connections per
+  sessions, and lock others out. With enough sessions that acknowledge nothing,
+  it can also fill the memory for replays, and the sessions that end to free it
+  may include a player's. For a public server, limit connections per
   address in the firewall or a proxy in front
   ([self-hosting.md](self-hosting.md#limits-per-address)).
 - **The UDP port is announced as it is.** Clients are told the port the server
@@ -51,6 +53,14 @@ Limits of mtserver as it is built today.
   version and unload the old one
   ([updates.md](updates.md#admin-api)). A WASM room that hangs is stopped after
   10 seconds.
+- **A hung or slow game delays a full restart.** A stop with a hung game takes
+  about 15 seconds. The clients are disconnected after 5 seconds all the same,
+  so players of a game that hangs, or that needs longer to close its rooms, may
+  not get `room.closed`. Their next request to the room gets `not_found`.
+- **A game's own background work can lose calls during a core update.** What a
+  game sends about a room from outside its event handlers, while a new core
+  takes over, may not arrive. That lasts up to 15 seconds when another room of
+  the same game hangs ([game-contract.md](game-contract.md#core-updates)).
 - **The store has no atomic read and write.** Each call stands alone. When two
   rooms read a value, change it and write it back, one change is lost
   ([writing-a-game.md](writing-a-game.md#saving-data)). And a game that sends

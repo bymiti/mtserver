@@ -58,10 +58,12 @@ clients ──TCP / WebSocket / UDP── core process
   messages, each datagram authenticated with a key of that binding. Each
   session has a resume token, so a client that reconnects continues its session
   instead of starting over. Session resume is part of the protocol from the
-  start, because every planned restart relies on it. At shutdown the gateway
+  start, because every planned restart relies on it. On a planned stop the
+  rooms close first, so their players hear that they closed. Then the gateway
   saves each session's message counters and unacknowledged messages to Redis
   next to its token before it tells the client to resume, and the next core
-  restores the session when its client resumes. A crash loses that state, and its clients start new sessions.
+  restores the session when its client resumes. A crash loses that state, and its
+  clients start new sessions.
 - **Router** delivers client messages to rooms and room messages to clients.
   Rooms, games and players are always addressed by ID, never by in-memory
   reference.

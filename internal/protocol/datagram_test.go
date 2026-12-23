@@ -3,6 +3,7 @@ package protocol
 import (
 	"bytes"
 	"errors"
+	"math"
 	"testing"
 )
 
@@ -120,6 +121,23 @@ func TestUDPBindingRoundTrip(t *testing.T) {
 		map[string]any{"binding": uint64(1), "key": b.Key[:], "port": uint64(70000)}} {
 		if _, err := ParseUDPBinding(bad); err == nil {
 			t.Errorf("accepted %v", bad)
+		}
+	}
+}
+
+// TestUDPChallengeIsSmall checks that a challenge stays about as small as
+// the datagram that causes it, whatever its numbers, since it goes to an
+// address nobody has confirmed.
+func TestUDPChallengeIsSmall(t *testing.T) {
+	for _, id := range []uint64{1, 1 << 32, math.MaxUint64} {
+		m := Message{Kind: KindMessage, ID: id, Name: UDPChallenge, Body: make([]byte, UDPChallengeSize)}
+		d, err := SealDatagram(DatagramToClient, math.MaxUint64, testKey(1), m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("%d bytes for sequence number %d", len(d), id)
+		if len(d) > 64 {
+			t.Errorf("a challenge numbered %d has %d bytes, want 64 at most", id, len(d))
 		}
 	}
 }

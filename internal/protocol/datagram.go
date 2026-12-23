@@ -131,21 +131,29 @@ func (w *ReplayWindow) Accept(seq uint64) bool {
 	return true
 }
 
-// Names of the messages that set up datagrams. The client sends
-// UDPBind as a request with no target on its connection, and UDPPing and
-// the server UDPPong as datagrams with no target.
+// Names of the messages that set up datagrams. The client sends UDPBind
+// as a request with no target on its connection. The others are datagrams
+// with no target: UDPPing and UDPConfirm from the client, and UDPPong and
+// UDPChallenge from the server. The body of UDPChallenge is
+// UDPChallengeSize random bytes, which UDPConfirm returns from the address
+// they were sent to.
 const (
-	UDPBind = "udp.bind"
-	UDPPing = "udp.ping"
-	UDPPong = "udp.pong"
+	UDPBind      = "udp.bind"
+	UDPPing      = "udp.ping"
+	UDPPong      = "udp.pong"
+	UDPChallenge = "udp.challenge"
+	UDPConfirm   = "udp.confirm"
 )
+
+// UDPChallengeSize is the size of a UDPChallenge body.
+const UDPChallengeSize = 8
 
 // UDPBinding is the reply to UDPBind: what a client needs to send and
 // read datagrams for its session.
 type UDPBinding struct {
 	ID   uint64      // binding ID, carried in every datagram
 	Key  DatagramKey // authenticates the binding's datagrams
-	Port uint16      // the server's UDP port, on the host the client connected to
+	Port uint16      // the port the server listens on for datagrams
 }
 
 // Body returns b as a reply body.

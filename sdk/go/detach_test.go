@@ -47,6 +47,7 @@ type fakeCore struct {
 	t    *testing.T
 	mc   *msgConn
 	done chan struct{}
+	host chan protocol.Message // the first host calls the game made
 }
 
 func dialCore(t *testing.T, sock string) *fakeCore {
@@ -56,12 +57,17 @@ func dialCore(t *testing.T, sock string) *fakeCore {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fc := &fakeCore{t: t, mc: newMsgConn(c), done: make(chan struct{})}
+	fc := &fakeCore{t: t, mc: newMsgConn(c), done: make(chan struct{}), host: make(chan protocol.Message, 64)}
 	go func() {
 		defer close(fc.done)
 		for {
-			if _, err := fc.mc.read(); err != nil {
+			m, err := fc.mc.read()
+			if err != nil {
 				return
+			}
+			select {
+			case fc.host <- m:
+			default:
 			}
 		}
 	}()

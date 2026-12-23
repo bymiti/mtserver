@@ -134,11 +134,13 @@ func answerMessage(m protocol.Message, body any, err error, logger *slog.Logger)
 		Body: protocol.ErrorBody{Code: protocol.Code(e.Code), Text: e.Message}.Body()}
 }
 
-// tooLargeAnswer answers request m when its reply cannot be sent, as the
-// server still waits for an answer.
-func tooLargeAnswer(m protocol.Message) protocol.Message {
+// unsendableAnswer answers request m when its answer cannot be sent, as the
+// server still waits for an answer. The text is the same whatever the cause,
+// which the game's log names: a value of a type that does not encode, too
+// deep a nesting, or too large an answer.
+func unsendableAnswer(m protocol.Message) protocol.Message {
 	return protocol.Message{Kind: protocol.KindError, ReplyTo: m.ID, Target: m.Target,
-		Body: protocol.ErrorBody{Code: protocol.CodeInternal, Text: "the game's answer is too large"}.Body()}
+		Body: protocol.ErrorBody{Code: protocol.CodeInternal, Text: "the game's answer could not be sent; see the game's log"}.Body()}
 }
 
 // resultOf reads the answer to a call: a reply's body, or an error answer

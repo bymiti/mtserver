@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tic-tac-toe on mtserver</title>
+  <!-- An empty icon keeps the browser from asking for /favicon.ico. -->
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="main.js"></script>
+</head>
+<body>
+  <main>
+    <h1>Tic-tac-toe</h1>
+    <p>Two players, X first. Open this page in a second window to play both sides.</p>
+
+    <p id="status" role="status">Press Play to find an opponent.</p>
+    <p id="problem" role="alert" hidden></p>
+
+    <div id="board" role="group" aria-label="Board"></div>
+
+    <p><button type="button" id="play">Play</button></p>
+
+    <section aria-labelledby="connection-title">
+      <h2 id="connection-title">Connection</h2>
+      <p id="connection" role="status">Not connected</p>
+      <p><button type="button" id="drop" aria-disabled="true">Drop connection</button></p>
+      <p>
+        Dropping the connection in the middle of a match shows the resume: the
+        client connects again by itself and gets what it missed, and a move
+        made meanwhile still arrives.
+      </p>
+      <ol id="log" aria-label="Connection log"></ol>
+    </section>
+
+    <noscript><p>This page needs JavaScript.</p></noscript>
+  </main>
+</body>
+</html>

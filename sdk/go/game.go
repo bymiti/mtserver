@@ -23,6 +23,18 @@ type Info struct {
 
 // Game is a game: it describes itself and starts a handler for each room
 // the server creates.
+//
+// A value from the server or a client, such as options or a message body,
+// is nil, a bool, int64, uint64, float32, float64, string, []byte, []any or
+// map[string]any, and the last two hold values of the same types. A client
+// picks the type, and may send one number as an int64, a uint64 or a float,
+// so read numbers with Int, Uint and Float and check every type assertion.
+//
+// A value a game sends, whether an answer, a message body, a variable or a
+// value to store, may be of any of those types and of the other built-in
+// integer types. Nothing else can be sent: a struct, a []string or a
+// map[string]int fails with ErrUnsendable, and as an answer it reaches the
+// client as an internal error.
 type Game interface {
 	Info() Info
 	// NewRoom returns the handler for a new room. options is the body of
@@ -34,7 +46,16 @@ type Game interface {
 // RoomHandler handles the events of one room. The SDK calls its methods
 // one at a time, in the order the events arrive; different rooms run
 // concurrently. A player is named by the ID of the client session it plays
-// from.
+// from. Game lists the Go types that bodies arrive in and that results may
+// have.
+//
+// When a method panics, only its room ends: the players get "game_lost", no
+// method is called again, Closing included, and a request being handled is
+// answered with an internal error. A panic in a goroutine the game started
+// itself ends the whole process, and one while a lock shared between rooms
+// is held leaves it locked for the others unless a defer unlocks it. Go's
+// fatal errors, such as two rooms writing one map at the same time, are not
+// panics and end the process too.
 type RoomHandler interface {
 	// Join lets a player in. body is what the client gave to join with,
 	// nil when it gave nothing: the body of its join request without the
@@ -72,9 +93,10 @@ type TimerHandler interface {
 
 // PlayerMessage is one message from a player.
 type PlayerMessage struct {
-	Player string
+	Player string // the ID of the player's session
 	Name   string
-	Body   any
+	// Body is what the client sent, in one of the Go types that Game lists.
+	Body any
 }
 
 // Error codes a game can answer a client with.

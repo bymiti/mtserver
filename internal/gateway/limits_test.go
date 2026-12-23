@@ -301,10 +301,11 @@ func TestEarlyPing(t *testing.T) {
 	})
 }
 
-// TestReplayMemoryEndsLargestDetachedFirst fills the memory all sessions
-// share. Detached sessions end first, the one holding the most before the
-// others, then attached ones, and only as many as it takes.
-func TestReplayMemoryEndsLargestDetachedFirst(t *testing.T) {
+// TestReplayMemoryEndsLargestFirst fills the memory all sessions share. The
+// sessions holding the most end first, whether their client is connected or
+// not, and only as many as it takes, so clients that never acknowledge do
+// not end the session of one that is away and holds little.
+func TestReplayMemoryEndsLargestFirst(t *testing.T) {
 	const kb = 1000
 	ended := make(chan string, 8)
 	e := newEnv(t, func(c *Config) {
@@ -341,26 +342,28 @@ func TestReplayMemoryEndsLargestDetachedFirst(t *testing.T) {
 		e.waitDetached(t, c.Session())
 	}
 	// These two never answer, so they keep all they are sent.
-	_, first := rawSession(t, testclient.TCP(e.tcp))
-	secondConn, second := rawSession(t, testclient.TCP(e.tcp))
+	firstConn, first := rawSession(t, testclient.TCP(e.tcp))
+	_, second := rawSession(t, testclient.TCP(e.tcp))
 
-	push(first, 40*kb)
 	push(small.Session(), 10*kb)
 	push(big.Session(), 30*kb)
+	push(first, 40*kb)
 	settled(80 * kb)
-	push(second, 25*kb) // 105 KB: the big detached session goes
+	push(second, 25*kb) // 105 KB: the connected one that holds the most goes
+	wantEnded(first)
+	settled(65 * kb)
+	readOverflow(t, firstConn)
+	push(big.Session(), 40*kb) // 105 KB: now the detached one holds the most
 	wantEnded(big.Session())
-	settled(75 * kb)
-	push(second, 30*kb) // 105 KB: 95 without the small one, so second goes too
-	wantEnded(small.Session())
-	wantEnded(second)
-	settled(40 * kb)
-	readOverflow(t, secondConn)
+	settled(35 * kb)
 
 	_, err := big.Resume(ctx)
 	wantRejected(t, err, protocol.CodeResumeRejected)
-	if !e.srv.SessionLive(first) {
+	if !e.srv.SessionLive(second) {
 		t.Fatal("a session ended that did not have to")
+	}
+	if _, err := small.Resume(ctx); err != nil {
+		t.Fatalf("the client that was away and held little: %v", err)
 	}
 	select {
 	case id := <-ended:

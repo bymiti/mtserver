@@ -25,6 +25,9 @@ type Conn interface {
 	// more can be written.
 	// When ctx ends first the read fails and the connection may be closed.
 	Read(ctx context.Context) ([]byte, error)
+	// WireSize returns the payload size of the frame the last Read
+	// returned, before decompression. Only the reading goroutine calls it.
+	WireSize() int
 	// Write sends one frame holding payload.
 	Write(ctx context.Context, payload []byte) error
 	// SetLimits sets the largest frame payload this side accepts (readMax)
@@ -71,6 +74,8 @@ func (s *stream) Read(ctx context.Context) ([]byte, error) {
 	return s.fr.ReadFrame()
 }
 
+func (s *stream) WireSize() int { return s.fr.WireSize() }
+
 func (s *stream) Write(ctx context.Context, payload []byte) error {
 	defer withDeadline(ctx, s.c.SetWriteDeadline)()
 	return s.fw.WriteFrame(payload)
@@ -88,6 +93,7 @@ func (s *stream) RemoteAddr() string { return s.c.RemoteAddr().String() }
 type webSocket struct {
 	c      *websocket.Conn
 	remote string
+	size   int // see WireSize; only the reading goroutine uses it
 
 	mu      sync.Mutex // guards readMax against SetLimits
 	readMax int
@@ -113,11 +119,14 @@ func (w *webSocket) Read(ctx context.Context) ([]byte, error) {
 	if typ != websocket.MessageBinary {
 		return nil, fmt.Errorf("%w: %w", wire.ErrMalformed, ErrTextMessage)
 	}
+	w.size = max(len(b)-wire.HeaderSize, 0)
 	w.mu.Lock()
 	limit := w.readMax
 	w.mu.Unlock()
 	return wire.ParseFrame(b, limit)
 }
+
+func (w *webSocket) WireSize() int { return w.size }
 
 func (w *webSocket) Write(ctx context.Context, payload []byte) error {
 	frame, err := w.fw.AppendFrame(nil, payload)

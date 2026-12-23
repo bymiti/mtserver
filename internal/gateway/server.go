@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -164,7 +165,8 @@ func (s *Server) acceptTCP(ln net.Listener) error {
 		t := transport.NewStream(c)
 		if !s.goTracked(func() {
 			defer s.freeSlot()
-			s.serveConn(t)
+			pace := s.cfg.newPacer()
+			s.serveConn(t, &pace)
 		}) {
 			s.freeSlot()
 			_ = t.Close()
@@ -219,13 +221,23 @@ func (s *Server) serveWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.freeSlot()
-	sw := &statusWriter{ResponseWriter: w}
-	wc, err := websocket.Accept(sw, r, &websocket.AcceptOptions{OriginPatterns: s.cfg.WebSocketOrigins})
+	sw := &statusWriter{ResponseWriter: w, bytes: s.cfg.newExcessPacer().bytes}
+	pace := s.cfg.newPacer()
+	// The library answers control frames inside a read, so the reader never
+	// sees them. They are held to the client's pace here.
+	control := func(ctx context.Context, payload []byte) bool {
+		return pause(ctx, pace.take(time.Now(), len(payload)))
+	}
+	wc, err := websocket.Accept(sw, r, &websocket.AcceptOptions{
+		OriginPatterns: s.cfg.WebSocketOrigins,
+		OnPingReceived: control,
+		OnPongReceived: func(ctx context.Context, payload []byte) { control(ctx, payload) },
+	})
 	if err != nil {
 		s.logRefusedUpgrade(r, sw.status, err)
 		return
 	}
-	s.serveConn(transport.NewWebSocket(wc, r.RemoteAddr))
+	s.serveConn(transport.NewWebSocket(wc, r.RemoteAddr), &pace)
 }
 
 // originWarnEvery is the shortest gap between two warnings about a refused
@@ -245,10 +257,12 @@ func (s *Server) logRefusedUpgrade(r *http.Request, status int, err error) {
 	s.cfg.Logger.Debug("websocket upgrade failed", "remote", r.RemoteAddr, "err", err)
 }
 
-// statusWriter keeps the status a handler answered with.
+// statusWriter keeps the status a handler answered with, and holds a
+// connection that is upgraded to a byte rate.
 type statusWriter struct {
 	http.ResponseWriter
 	status int
+	bytes  bucket
 }
 
 func (w *statusWriter) WriteHeader(status int) {
@@ -256,8 +270,15 @@ func (w *statusWriter) WriteHeader(status int) {
 	w.ResponseWriter.WriteHeader(status)
 }
 
-// Unwrap lets the upgrade take over the connection.
-func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+// Hijack lets the upgrade take over the connection.
+func (w *statusWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	c, rw, err := http.NewResponseController(w.ResponseWriter).Hijack()
+	if err != nil {
+		return nil, nil, err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &pacedConn{Conn: c, ctx: ctx, cancel: cancel, bytes: w.bytes}, rw, nil
+}
 
 // shutdown runs the graceful stop described on Serve. Each session's state
 // is saved to Redis before its client gets the bye, so a client that

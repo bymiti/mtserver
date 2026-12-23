@@ -236,6 +236,13 @@ For state that changes all the time:
   ([real-time.md](real-time.md#udp));
 - keep the reliable forms for what every client must get, such as a result.
 
+The other direction has a limit too. The server takes 100 messages a second
+from a client, with short bursts above that, and slows down one that sends
+more, until it refuses messages
+([protocol.md](protocol.md#limits-on-a-client)). Have the client combine its
+inputs, for example into one message per tick, rather than send one for every
+mouse move or drawn frame.
+
 ## Saving data
 
 `Store().Get` and `Store().Put` each work on their own, with nothing that

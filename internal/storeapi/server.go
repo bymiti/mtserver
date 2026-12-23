@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bymiti/mtserver/internal/netaccept"
 	"github.com/bymiti/mtserver/internal/protocol"
 	"github.com/bymiti/mtserver/internal/store"
 	"github.com/bymiti/mtserver/internal/transport"
@@ -31,23 +32,16 @@ func NewServer(st *store.Store, logger *slog.Logger) *Server {
 
 // Serve accepts connections on ln until ctx ends, then closes ln, stops
 // reading requests, waits for the calls already started to be answered and
-// returns nil. It returns an error when accepting fails for another reason.
+// returns nil. An accept that fails, such as for want of file descriptors, is
+// tried again; Serve returns an error only when something else closes ln.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	stop := context.AfterFunc(ctx, func() { _ = ln.Close() })
 	defer stop()
-	for {
-		c, err := ln.Accept()
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			_ = ln.Close()
-			return err
-		}
+	return netaccept.Loop(ctx.Done(), ln, s.logger, func(c net.Conn) {
 		wg.Go(func() { s.serveConn(ctx, c) })
-	}
+	})
 }
 
 // serveConn answers the requests on one connection, one at a time and in

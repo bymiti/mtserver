@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -77,6 +79,12 @@ func newTestServer(t *testing.T) (srv *Server, game string) {
 // and a game name unique to the test, whose rows are deleted at the end.
 func startServer(t *testing.T) (path, game string) {
 	t.Helper()
+	return startServerOn(t, func(ln net.Listener) net.Listener { return ln })
+}
+
+// startServerOn is startServer with the listener passed through wrap.
+func startServerOn(t *testing.T, wrap func(net.Listener) net.Listener) (path, game string) {
+	t.Helper()
 	srv, game := newTestServer(t)
 	path = socketPath(t)
 	ln, err := unixsock.Listen(testContext(t), path)
@@ -85,7 +93,7 @@ func startServer(t *testing.T) (path, game string) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- srv.Serve(ctx, ln) }()
+	go func() { done <- srv.Serve(ctx, wrap(ln)) }()
 	t.Cleanup(func() {
 		cancel()
 		if err := <-done; err != nil {
@@ -103,6 +111,33 @@ func dial(t *testing.T, path string) *Client {
 	}
 	t.Cleanup(func() { _ = c.Close() })
 	return c
+}
+
+// failingListener fails its first accepts for want of file descriptors.
+type failingListener struct {
+	net.Listener
+	failures atomic.Int32
+}
+
+func (l *failingListener) Accept() (net.Conn, error) {
+	if l.failures.Add(-1) >= 0 {
+		return nil, &net.OpError{Op: "accept", Net: "unix", Err: syscall.EMFILE}
+	}
+	return l.Listener.Accept()
+}
+
+// TestAcceptErrorsKeepServing runs out of file descriptors twice; the
+// server keeps serving the socket.
+func TestAcceptErrorsKeepServing(t *testing.T) {
+	path, game := startServerOn(t, func(ln net.Listener) net.Listener {
+		l := &failingListener{Listener: ln}
+		l.failures.Store(2)
+		return l
+	})
+	c := dial(t, path)
+	if _, err := c.Call(testContext(t), CallPut, map[string]any{"game": game, "key": "k", "value": "v"}); err != nil {
+		t.Fatalf("put after failed accepts: %v", err)
+	}
 }
 
 func TestCalls(t *testing.T) {

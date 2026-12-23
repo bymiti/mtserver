@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"path/filepath"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/bymiti/mtserver/internal/gateway"
 	"github.com/bymiti/mtserver/internal/runtime"
+	"github.com/bymiti/mtserver/pkg/wire"
 )
 
 // Environment variables that configure the server.
@@ -38,6 +40,18 @@ const (
 	// envLogLevel is the least severe level the core and the supervisor
 	// log.
 	envLogLevel = "MTSERVER_LOG_LEVEL"
+
+	// The limits on clients, rooms and WASM instances.
+	envMaxFrame           = "MTSERVER_MAX_FRAME"
+	envMaxConns           = "MTSERVER_MAX_CONNS"
+	envMaxSessions        = "MTSERVER_MAX_SESSIONS"
+	envMessageRate        = "MTSERVER_MESSAGE_RATE"
+	envByteRate           = "MTSERVER_BYTE_RATE"
+	envReplayMemoryMB     = "MTSERVER_REPLAY_MEMORY_MB"
+	envMaxRooms           = "MTSERVER_MAX_ROOMS"
+	envMaxWASMRooms       = "MTSERVER_MAX_WASM_ROOMS"
+	envMaxRoomsPerSession = "MTSERVER_MAX_ROOMS_PER_SESSION"
+	envWASMMemoryMB       = "MTSERVER_WASM_MEMORY_MB"
 )
 
 // Default listen addresses for client connections.
@@ -73,6 +87,68 @@ type config struct {
 	// from; empty means neither.
 	handoverSocket string
 	takeOver       bool
+	limits         limits
+}
+
+// limitOff is the value that turns a limit off in the gateway's and the
+// runtime's settings.
+const limitOff = -1
+
+// limits are the server's limits on clients, rooms and WASM instances. One
+// that is turned off is limitOff.
+type limits struct {
+	maxFrame           int // largest frame a client may send, in bytes
+	maxConns           int
+	maxSessions        int
+	messageRate        int // frames a second on one connection
+	byteRate           int // payload bytes a second on one connection
+	replayMemoryMB     int // MiB kept for clients to resume, over all sessions
+	maxRooms           int
+	maxWASMRooms       int
+	maxRoomsPerSession int
+	wasmMemoryMB       int // MiB of memory of one WASM instance
+}
+
+// loadLimits reads the limits through getenv and reports every bad one at
+// once.
+func loadLimits(getenv func(string) string) (limits, error) {
+	var l limits
+	var errs []error
+	for _, s := range []struct {
+		name string
+		v    *int
+		def  int
+		// least and most bound the value. A limit whose least is 0 can be
+		// turned off, with 0.
+		least, most int
+	}{
+		{envMaxFrame, &l.maxFrame, gateway.DefaultMaxFrame, wire.MinFrameLimit, wire.MaxFrameLimit},
+		{envMaxConns, &l.maxConns, gateway.DefaultMaxConns, 0, math.MaxInt},
+		{envMaxSessions, &l.maxSessions, gateway.DefaultMaxSessions, 0, math.MaxInt},
+		{envMessageRate, &l.messageRate, gateway.DefaultMessageRate, 0, math.MaxInt},
+		{envByteRate, &l.byteRate, gateway.DefaultByteRate, 0, math.MaxInt},
+		{envReplayMemoryMB, &l.replayMemoryMB, gateway.DefaultReplayMemory >> 20, 0, math.MaxInt >> 20},
+		{envMaxRooms, &l.maxRooms, runtime.DefaultMaxRooms, 0, math.MaxInt},
+		{envMaxWASMRooms, &l.maxWASMRooms, runtime.DefaultMaxWASMRooms, 0, math.MaxInt},
+		{envMaxRoomsPerSession, &l.maxRoomsPerSession, runtime.DefaultMaxRoomsPerSession, 0, math.MaxInt},
+		{envWASMMemoryMB, &l.wasmMemoryMB, runtime.DefaultWASMMemoryMB, runtime.MinWASMMemoryMB, runtime.MaxWASMMemoryMB},
+	} {
+		*s.v = s.def
+		text := getenv(s.name)
+		if text == "" {
+			continue
+		}
+		n, err := strconv.Atoi(text)
+		switch {
+		case err != nil || n < s.least || n > s.most:
+			errs = append(errs, fmt.Errorf("%s: %q is not a whole number from %d to %d", s.name, text, s.least, s.most))
+		case n == 0:
+			*s.v = limitOff
+		default:
+			*s.v = n
+		}
+	}
+	return l, errors.Join(errs...)
 }
 
 // loadConfig reads the server configuration through getenv and reports every
@@ -105,6 +181,10 @@ func loadConfig(getenv func(string) string) (config, error) {
 		}
 	}
 	var errs []error
+	var err error
+	if cfg.limits, err = loadLimits(getenv); err != nil {
+		errs = append(errs, err)
+	}
 	if v := getenv(envGames); v != "" {
 		games, err := parseGames(v, cfg.storeSocket)
 		if err != nil {
@@ -145,13 +225,34 @@ func loadConfig(getenv func(string) string) (config, error) {
 // gatewayConfig returns the gateway's settings. The caller adds what the
 // gateway works with, such as the bus and the session store.
 func (c config) gatewayConfig() gateway.Config {
-	return gateway.Config{WebSocketOrigins: c.wsOrigins}
+	l := c.limits
+	replayMemory := l.replayMemoryMB
+	if replayMemory != limitOff {
+		replayMemory <<= 20
+	}
+	return gateway.Config{
+		WebSocketOrigins: c.wsOrigins,
+		MaxFrame:         l.maxFrame,
+		MaxConns:         l.maxConns,
+		MaxSessions:      l.maxSessions,
+		MessageRate:      l.messageRate,
+		ByteRate:         l.byteRate,
+		ReplayMemory:     replayMemory,
+	}
 }
 
 // runtimeConfig returns the runtime's settings. The caller adds what the
 // runtime works with, such as the bus and the store.
 func (c config) runtimeConfig() runtime.Config {
-	return runtime.Config{StoreSocket: c.storeSocket, AdminToken: c.adminToken}
+	l := c.limits
+	return runtime.Config{
+		StoreSocket:        c.storeSocket,
+		AdminToken:         c.adminToken,
+		MaxRooms:           l.maxRooms,
+		MaxWASMRooms:       l.maxWASMRooms,
+		MaxRoomsPerSession: l.maxRoomsPerSession,
+		WASMMemoryMB:       l.wasmMemoryMB,
+	}
 }
 
 // logLevel reads the log level through getenv. It is apart from

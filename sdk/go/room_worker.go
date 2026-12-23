@@ -111,20 +111,22 @@ func (h *gameHost) newWorker(id uint64) *roomWorker {
 
 func (w *roomWorker) run() {
 	for range w.jobs.signal {
-		for _, job := range w.jobs.take() {
+		jobs := w.jobs.take()
+		for i, job := range jobs {
 			if w.handle(job) {
-				w.finish()
+				w.finish(jobs[i+1:])
 				return
 			}
 		}
 	}
 }
 
-// finish removes the room and answers the requests still queued for it.
-func (w *roomWorker) finish() {
+// finish removes the room and answers the requests it no longer handles:
+// those in rest, which run had already taken, and those still queued.
+func (w *roomWorker) finish(rest []any) {
 	w.cancel()
 	w.h.removeRoom(w)
-	for _, job := range w.jobs.close() {
+	for _, job := range append(rest, w.jobs.close()...) {
 		if m, ok := job.(protocol.Message); ok {
 			w.h.reply(m, nil, &Error{Code: CodeNotFound, Message: "no such room"})
 		}

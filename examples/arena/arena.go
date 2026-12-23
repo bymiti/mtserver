@@ -90,7 +90,8 @@ type room struct {
 
 // Join implements sdk.RoomHandler. A player starts at a spot on a circle
 // around the centre, picked by its number, so players start apart.
-func (a *room) Join(player string) (any, error) {
+// It takes no join body.
+func (a *room) Join(player string, _ any) (any, error) {
 	n := a.add(player)
 	_ = a.r.Broadcast("joined", map[string]any{"player": player, "n": n}, player)
 	return map[string]any{
@@ -183,8 +184,8 @@ func (a *room) steer(player string, body any) error {
 		return sdk.Errorf(sdk.CodeForbidden, "not in the arena")
 	}
 	args, _ := body.(map[string]any)
-	x, okX := number(args["x"])
-	y, okY := number(args["y"])
+	x, okX := sdk.Float(args["x"])
+	y, okY := sdk.Float(args["y"])
 	if !okX || !okY {
 		return sdk.Errorf(sdk.CodeBadRequest, "move needs numbers x and y")
 	}
@@ -194,24 +195,6 @@ func (a *room) steer(player string, body any) error {
 	}
 	p.dx, p.dy = x, y
 	return nil
-}
-
-// number reads any numeric wire value as a float64; NaN is refused.
-func number(v any) (float64, bool) {
-	var f float64
-	switch n := v.(type) {
-	case float64:
-		f = n
-	case float32:
-		f = float64(n)
-	case int64:
-		f = float64(n)
-	case uint64:
-		f = float64(n)
-	default:
-		return 0, false
-	}
-	return f, !math.IsNaN(f)
 }
 
 func clamp(v, lo, hi float64) float64 { return max(lo, min(hi, v)) }

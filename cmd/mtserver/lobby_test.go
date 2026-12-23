@@ -41,7 +41,7 @@ type lobbyRoom struct {
 	players int
 }
 
-func (l *lobbyRoom) Join(string) (any, error) {
+func (l *lobbyRoom) Join(string, any) (any, error) {
 	if m, _ := l.options.(map[string]any); m != nil {
 		if most, ok := m["max"].(uint64); ok && uint64(l.players) >= most {
 			return nil, sdk.Errorf(sdk.CodeForbidden, "the game takes no more players")

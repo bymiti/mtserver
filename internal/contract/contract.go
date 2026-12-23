@@ -7,7 +7,15 @@
 // one room carry that room as their target; the others have no target.
 package contract
 
-import "time"
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/bymiti/mtserver/internal/protocol"
+)
 
 // Version is the game contract version this build speaks.
 const Version uint64 = 1
@@ -47,14 +55,20 @@ const (
 	RoomCreated = "room.created"
 	// RoomClosing tells the game a room is closing: request, room target,
 	// {reason} → null. The core waits for the answer, so the game can save
-	// what it must first.
+	// what it must first. After a RoomCreated the game did not answer in
+	// time it comes as a message instead, as the core has given up on that
+	// room.
 	RoomClosing = "room.closing"
 	// PlayerJoined asks the game to let a player in: request, room target,
-	// {player} → any body, which the joining client gets. An error keeps
-	// the player out.
+	// {player, body} → any body, which the joining client gets. An error
+	// keeps the player out. body is what the client gave to join with, null
+	// when it gave nothing: the body of its room.join without the key
+	// JoinPassword, the options of its room.create, or the value under
+	// QuickJoinBody of its room.quick_join.
 	PlayerJoined = "player.joined"
 	// PlayerLeft tells the game a player left: message, room target,
-	// {player}.
+	// {player}. It also follows a PlayerJoined the game did not answer in
+	// time, as the core has given up on that join.
 	PlayerLeft = "player.left"
 	// PlayerMessage carries a client's message to the room: room target,
 	// {player, name, body}. It is a request, whose answer goes back to the
@@ -108,8 +122,12 @@ const (
 	// where joined is the game's answer to the join.
 	ClientCreateRoom = "room.create"
 	// ClientJoinRoom joins the client to a room: request to a room target
-	// → the game's answer to the join.
+	// → the game's answer to the join. The game gets the body, without the
+	// key JoinPassword when it is a map.
 	ClientJoinRoom = "room.join"
+	// JoinPassword is the key of a ClientJoinRoom body that holds the
+	// room's password. It is the core's, so the game never sees it.
+	JoinPassword = "password"
 	// ClientLeaveRoom takes the client out of a room: request to a room
 	// target → null.
 	ClientLeaveRoom = "room.leave"
@@ -123,6 +141,10 @@ const (
 // RoomPrefix is the core's and never reaches the game.
 const (
 	RoomPrefix = "room."
+	// UserPrefix starts the names of messages about user variables and
+	// private messages. Like RoomPrefix, it is reserved for the core in
+	// messages from a room to its players.
+	UserPrefix = "user."
 
 	// ClientListRooms lists a game's rooms: request to a game target.
 	ClientListRooms = "room.list"
@@ -130,6 +152,9 @@ const (
 	// matches its filters, or creates one: request to a game target →
 	// {room, joined}.
 	ClientQuickJoin = "room.quick_join"
+	// QuickJoinBody is the key of a ClientQuickJoin body that holds what
+	// the game gets as the body of PlayerJoined.
+	QuickJoinBody = "join"
 	// ClientRoomInfo describes a room to one of its players: request to a
 	// room target.
 	ClientRoomInfo = "room.info"
@@ -178,3 +203,24 @@ const (
 // DetachTimeout is how long a game process keeps its rooms after a
 // detach while no core attaches to them.
 const DetachTimeout = 60 * time.Second
+
+// CheckClientName checks the name of a message a game sends to its
+// players. A name must not be empty, longer than protocol.MaxNameLen bytes
+// or invalid UTF-8, and must not start with RoomPrefix or UserPrefix, which
+// mark the core's own messages from a room.
+func CheckClientName(name string) error {
+	switch {
+	case name == "":
+		return errors.New("the message name is empty")
+	case len(name) > protocol.MaxNameLen:
+		return fmt.Errorf("the message name is %d bytes, over %d", len(name), protocol.MaxNameLen)
+	case !utf8.ValidString(name):
+		return errors.New("the message name is not valid UTF-8")
+	}
+	for _, prefix := range []string{RoomPrefix, UserPrefix} {
+		if strings.HasPrefix(name, prefix) {
+			return fmt.Errorf("the message name %q starts with %q, which is reserved for the server", name, prefix)
+		}
+	}
+	return nil
+}

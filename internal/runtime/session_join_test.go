@@ -49,7 +49,7 @@ func TestEndedSessionsDoNotJoin(t *testing.T) {
 		if _, err := bob.publish(bus.Game(1), protocol.KindRequest, contract.ClientCreateRoom, "slow"); err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(probe.SlowCreate / 5)
+		time.Sleep(probe.SlowAnswer / 5)
 		sessions.end(e.rt, "bob")
 		wantError(t, bob.next(), protocol.CodeNotFound)
 		eventually(t, "the abandoned room to close", func() bool { return len(e.reg.Rooms()) == before })

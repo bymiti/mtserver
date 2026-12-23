@@ -25,9 +25,9 @@ func (game) NewRoom(r *sdk.Room, options any) (sdk.RoomHandler, error) {
 
 type room struct{ r *sdk.Room }
 
-func (rm *room) Join(player string) (any, error) { return nil, nil }
-func (rm *room) Leave(player string)              {}
-func (rm *room) Closing(reason string)            {}
+func (rm *room) Join(player string, body any) (any, error) { return nil, nil }
+func (rm *room) Leave(player string)                       {}
+func (rm *room) Closing(reason string)                     {}
 
 func (rm *room) Message(player, name string, body any) (any, error) {
 	return nil, rm.r.Broadcast(name, body)
@@ -37,6 +37,14 @@ func (rm *room) Message(player, name string, body any) (any, error) {
 - `Room` offers the host calls: `Send`, `Broadcast`, their unreliable
   forms for state the next tick replaces, `SetTimer`, `CancelTimer`,
   `SetVars`, `Close`, `Log`, and `Store` for the store API.
+- The names of messages to players must not start with `room.` or `user.`,
+  which are the server's; sending one fails with a `bad_request` error.
+- `Join` gets the ID of an anonymous session and the body the client joined
+  with. A game that must know who plays checks a signed token in that body
+  ([game-contract.md](game-contract.md#identifying-players)).
+- A client may send the same number as a signed integer, an unsigned integer
+  or a float. `sdk.Int`, `sdk.Uint` and `sdk.Float` read a number from a body
+  whichever it is.
 - A room handler that sets timers also implements `sdk.TimerHandler`. A
   game with ticks sets `Info.Tick` and implements `sdk.TickHandler`; its
   players' one-way messages then arrive batched in each tick.

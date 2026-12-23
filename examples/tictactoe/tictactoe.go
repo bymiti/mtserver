@@ -133,8 +133,8 @@ func (m *room) seatOf(player string) int {
 	return -1
 }
 
-// Join implements sdk.RoomHandler.
-func (m *room) Join(player string) (any, error) {
+// Join implements sdk.RoomHandler. It takes no join body.
+func (m *room) Join(player string, _ any) (any, error) {
 	if m.started {
 		return nil, sdk.Errorf(sdk.CodeForbidden, "the match has started")
 	}
@@ -232,17 +232,11 @@ func cellOf(body any) (int, bool) {
 	if !ok {
 		return 0, false
 	}
-	switch c := args["cell"].(type) {
-	case uint64:
-		if c < 9 {
-			return int(c), true
-		}
-	case int64:
-		if c >= 0 && c < 9 {
-			return int(c), true
-		}
+	c, ok := sdk.Uint(args["cell"])
+	if !ok || c >= uint64(len(board{})) {
+		return 0, false
 	}
-	return 0, false
+	return int(c), true
 }
 
 // Timer implements sdk.TimerHandler: the player to move ran out of time.

@@ -19,9 +19,9 @@ const (
 	EnvTick = "MTSERVER_TEST_GAME_TICK_MS" // its tick, in milliseconds
 )
 
-// SlowCreate is how long the probe game takes to accept a room created
-// with the options "slow".
-const SlowCreate = 500 * time.Millisecond
+// SlowAnswer is how long the probe game takes to accept a room created with
+// the options "slow", or a player joining with the body "slow".
+const SlowAnswer = 500 * time.Millisecond
 
 // Game is a small real game whose rooms exercise every event and host
 // call on request.
@@ -41,21 +41,26 @@ func (g *Game) NewRoom(r *sdk.Room, options any) (sdk.RoomHandler, error) {
 	case "refuse":
 		return nil, sdk.Errorf(sdk.CodeForbidden, "refused")
 	case "slow":
-		time.Sleep(SlowCreate)
+		time.Sleep(SlowAnswer)
 	}
-	return &room{r: r}, nil
+	return &room{r: r, bodies: make(map[string]any)}, nil
 }
 
 type room struct {
 	r       *sdk.Room
 	players []string
+	bodies  map[string]any // what each player joined with
 }
 
-func (p *room) Join(player string) (any, error) {
+func (p *room) Join(player string, body any) (any, error) {
+	if body == "slow" {
+		time.Sleep(SlowAnswer)
+	}
 	if len(p.players) == 2 {
 		return nil, sdk.Errorf(sdk.CodeForbidden, "the room is full")
 	}
 	p.players = append(p.players, player)
+	p.bodies[player] = body
 	_ = p.r.Send(player, "welcome", nil)
 	return map[string]any{"seat": uint64(len(p.players))}, nil
 }
@@ -94,6 +99,14 @@ func (p *room) Message(player, name string, body any) (any, error) {
 	case "send":
 		to, _ := args["to"].(string)
 		return nil, p.r.Send(to, "note", args["text"])
+	case "joined with":
+		return p.bodies[player], nil
+	case "send named": // an empty message under the name in body
+		title, _ := body.(string)
+		return nil, p.r.Send(player, title, nil)
+	case "broadcast named":
+		title, _ := body.(string)
+		return nil, p.r.Broadcast(title, nil)
 	case "blast":
 		if err := p.r.SendUnreliable(player, "blasted", "one"); err != nil {
 			return nil, err

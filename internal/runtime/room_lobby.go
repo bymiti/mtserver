@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"crypto/subtle"
+	"maps"
 	"slices"
 
 	"github.com/bymiti/mtserver/internal/bus"
@@ -19,6 +20,7 @@ type (
 		e       bus.Envelope
 		session string
 		filters map[string]any
+		body    any // what the client joins with
 		create  *createSpec
 		tried   []uint64
 	}
@@ -57,12 +59,12 @@ func (r *room) core(e bus.Envelope, session string, member bool) *closeRoom {
 			forbidden("already in the room")
 			return nil
 		}
-		password, _ := contract.ReadArgs(m.Body).OptStr("password")
+		password, _ := contract.ReadArgs(m.Body).OptStr(contract.JoinPassword)
 		if eb := r.refusal(&password); eb != nil {
 			rt.replyError(e, *eb)
 			return nil
 		}
-		joined, eb := r.join(session)
+		joined, eb := r.join(session, joinBody(m.Body))
 		if eb != nil {
 			rt.replyError(e, *eb)
 			return nil
@@ -119,6 +121,21 @@ func (r *room) core(e bus.Envelope, session string, member bool) *closeRoom {
 	return nil
 }
 
+// joinBody returns what the game gets of a room.join body: all of it but
+// the password, which is the core's. The body itself stays unchanged.
+func joinBody(body any) any {
+	m, ok := body.(map[string]any)
+	if !ok {
+		return body
+	}
+	if _, ok := m[contract.JoinPassword]; !ok {
+		return body
+	}
+	m = maps.Clone(m)
+	delete(m, contract.JoinPassword)
+	return m
+}
+
 // refusal says why a client cannot join now, or nil when it can. A nil
 // password skips the password check, for a quick join, which never picks a
 // room with one.
@@ -147,7 +164,7 @@ func (r *room) quickJoin(ev quickJoin) {
 		r.g.quickJoin(ev)
 		return
 	}
-	joined, eb := r.join(ev.session)
+	joined, eb := r.join(ev.session, ev.body)
 	if eb != nil {
 		if eb.Code == protocol.CodeForbidden {
 			ev.tried = append(ev.tried, r.id)

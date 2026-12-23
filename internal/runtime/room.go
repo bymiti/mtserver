@@ -20,6 +20,7 @@ type (
 	creatorJoin struct {
 		e       bus.Envelope
 		session string
+		body    any // what it joins with
 	}
 	// playerGone removes the player of an ended session.
 	playerGone struct{ session string }
@@ -232,7 +233,7 @@ func (r *room) client(e bus.Envelope, batch *tickBatch) *closeRoom {
 func (r *room) event(ev any) *closeRoom {
 	switch ev := ev.(type) {
 	case creatorJoin:
-		joined, eb := r.join(ev.session)
+		joined, eb := r.join(ev.session, ev.body)
 		if eb != nil {
 			r.g.rt.replyError(ev.e, *eb)
 			return &closeRoom{reason: contract.ReasonEmpty}
@@ -261,14 +262,18 @@ func (r *room) event(ev any) *closeRoom {
 	return nil
 }
 
-// join asks the game to let session's player in. The player is a member
+// join asks the game to let session's player in, giving it body, what the
+// client joins with. The player is a member
 // while the game decides, so what the game sends it meanwhile arrives, and
 // stops being one if the game refuses.
 //
 // A session that ended before its join came here is refused. It is checked
 // after becoming a member: a session that ends after the check is then a
 // member when SessionEnded looks, and leaves through playerGone.
-func (r *room) join(session string) (any, *protocol.ErrorBody) {
+//
+// A game that does not answer in time may still let the player in later,
+// so it is told that the player left.
+func (r *room) join(session string, body any) (any, *protocol.ErrorBody) {
 	r.mu.Lock()
 	r.members[session] = struct{}{}
 	r.order = append(r.order, session)
@@ -279,7 +284,7 @@ func (r *room) join(session string) (any, *protocol.ErrorBody) {
 		r.mu.Unlock()
 		return nil, &protocol.ErrorBody{Code: protocol.CodeNotFound, Text: "the session has ended"}
 	}
-	joined, err := r.call(contract.PlayerJoined, map[string]any{"player": session})
+	joined, err := r.call(contract.PlayerJoined, map[string]any{"player": session, "body": body})
 	r.mu.Lock()
 	if err != nil {
 		r.removeLocked(session)
@@ -287,6 +292,9 @@ func (r *room) join(session string) (any, *protocol.ErrorBody) {
 	n := len(r.members)
 	r.mu.Unlock()
 	if err != nil {
+		if unanswered(err) {
+			_ = r.notify(contract.PlayerLeft, map[string]any{"player": session})
+		}
 		eb := r.g.errorFor(err)
 		return nil, &eb
 	}

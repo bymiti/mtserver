@@ -59,13 +59,13 @@ func (re *roomEvents) handle(m protocol.Message) (closed bool) {
 		// The events before it are handled, in order, by now.
 		re.reply(m, nil, nil)
 	case contract.PlayerJoined:
-		player := a.Str("player")
+		player, body := a.Str("player"), a.Any("body")
 		if a.Err != nil {
 			re.reply(m, nil, &Error{Code: CodeBadRequest, Message: a.Err.Error()})
 			return false
 		}
-		body, err := re.handler.Join(player)
-		re.reply(m, body, err)
+		out, err := re.handler.Join(player, body)
+		re.reply(m, out, err)
 	case contract.PlayerLeft:
 		if player := a.Str("player"); a.Err == nil {
 			re.handler.Leave(player)

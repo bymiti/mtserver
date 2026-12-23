@@ -350,3 +350,38 @@ func TestRelayBodyLimit(t *testing.T) {
 		ada.expect(contract.ClientRoomMessage)
 	}
 }
+
+// TestReservedMessageNames refuses messages a game sends its players under
+// the core's names or invalid ones, in the SDK and in the core itself.
+func TestReservedMessageNames(t *testing.T) {
+	refused := []string{"", "room.closed", "room.x", "user.vars.changed", "user.x",
+		strings.Repeat("n", protocol.MaxNameLen+1)}
+	bothKinds(t, func(t *testing.T, spec specFunc) {
+		e := startRuntime(t, spec(1, "probe", 0))
+		ada := e.player(t, "ada")
+		id := ada.createRoom(1, nil)
+		for _, ask := range []string{"send named", "broadcast named"} {
+			for _, name := range refused {
+				wantError(t, ada.request(bus.Room(id), ask, name), protocol.CodeBadRequest)
+			}
+			wantReply(t, ada.request(bus.Room(id), ask, "admin.x"))
+			ada.expect("admin.x")
+		}
+
+		// A game without the SDK reaches the core's own check.
+		g := e.rt.games[0]
+		g.mu.Lock()
+		r := g.rooms[id]
+		g.mu.Unlock()
+		for _, call := range []string{contract.Send, contract.Broadcast} {
+			for _, name := range append(refused, "bad\xff") {
+				_, eb := g.hostCall(r, protocol.Message{Kind: protocol.KindRequest, Target: roomTarget(id), Name: call,
+					Body: map[string]any{"player": "ada", "name": name, "body": nil}})
+				if eb == nil || eb.Code != protocol.CodeBadRequest {
+					t.Fatalf("%s of %q: %v, want bad_request", call, name, eb)
+				}
+			}
+		}
+		ada.quiet(50 * time.Millisecond)
+	})
+}

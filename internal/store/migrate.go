@@ -23,6 +23,12 @@ const migrationLock int64 = 0x676f706865727376 // "gophersv"
 // Migrate applies every embedded SQL migration that the database has not
 // applied yet, in file name order, each in its own transaction. Applied
 // versions are kept in the schema_migrations table.
+//
+// In a core update the new core migrates while the old one still serves,
+// and the old one serves on when the new one fails. So a migration must keep
+// the previous release working: add what is new first, and remove what is
+// no longer used one release later. A migration file never changes once a
+// release has shipped it, as databases that applied it do not run it again.
 func Migrate(ctx context.Context, pool *pgxpool.Pool) (err error) {
 	names, err := fs.Glob(migrationFiles, "migrations/*.sql")
 	if err != nil {

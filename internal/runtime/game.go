@@ -39,7 +39,7 @@ type game struct {
 	reclaimed chan struct{}
 	// callCtx bounds the calls to the game about its rooms, and the events
 	// its WASM rooms handle. cancelCalls ends it, and with it the calls
-	// under way, once a freeze runs out of time.
+	// under way, once a freeze or closeRooms runs out of time.
 	callCtx     context.Context
 	cancelCalls context.CancelFunc
 
@@ -165,8 +165,11 @@ func (g *game) parseInfo(body any, err error) (gameInfo, error) {
 }
 
 // closeRooms stops taking create requests and closes every room, telling
-// the game, and returns once they have closed.
+// the game, and returns once they have closed. The game has CallTimeout for
+// all of it: a room first handles what clients already sent, and a game that
+// hangs would otherwise use up the time of one call for each of those.
 func (g *game) closeRooms() {
+	defer time.AfterFunc(g.rt.cfg.CallTimeout, g.cancelCalls).Stop()
 	g.stopBus()
 	g.mu.Lock()
 	rooms := g.roomsLocked()

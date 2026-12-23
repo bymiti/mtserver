@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"net"
 	"path/filepath"
 	"reflect"
 	"syscall"
@@ -196,4 +197,42 @@ func TestLoadVersionDuringHandover(t *testing.T) {
 		t.Fatal("the version left out of the handover still runs")
 	}
 	e.stop()
+}
+
+// TestUnloadWhileLoading unloads a version that is still coming up. That is
+// refused: the version is about to become the current one, and unloading it
+// would leave the game with none.
+func TestUnloadWhileLoading(t *testing.T) {
+	dir := socketDir(t)
+	e := startRuntime(t, spawnSpec(dir, 1, "probe", 0))
+	ada := e.player(t, "ada")
+	ada.createRoom(1, nil)
+	// A game that takes the connection and never describes itself.
+	silent := filepath.Join(dir, "silent.sock")
+	var lc net.ListenConfig
+	ln, err := lc.Listen(t.Context(), "unix", silent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	loaded := make(chan error, 1)
+	go func() {
+		_, err := e.rt.LoadVersion(ctx, 1, Spec{Socket: silent})
+		loaded <- err
+	}()
+	eventually(t, "the version to be loading", func() bool { return len(versionsOf(t, e, 1)) == 2 })
+	if err := e.rt.UnloadVersion(ctx, 1, 2); !errors.Is(err, ErrVersionLoading) {
+		t.Fatalf("unloading a version that is loading: %v", err)
+	}
+	cancel()
+	if err := <-loaded; !errors.Is(err, context.Canceled) {
+		t.Fatalf("LoadVersion: %v", err)
+	}
+	if n, current := numbersOf(versionsOf(t, e, 1)); !reflect.DeepEqual(n, []uint64{1}) || current != 1 {
+		t.Fatalf("versions %v, current %d", n, current)
+	}
+	ada.createRoom(1, nil)
 }

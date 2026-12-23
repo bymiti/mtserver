@@ -47,7 +47,7 @@ draining, running, rooms}`: `location` is `process:<socket>` or
 `wasm:<path>`, `current` marks the version new rooms start on, and `rooms`
 lists its open rooms. Errors carry `{error}`: 401 without the token, 400
 for a bad request, 404 for an unknown game or version, 409 for unloading
-the current version or loading one while the core shuts down or hands
+the current version or one that is still loading, or for loading one while the core shuts down or hands
 over, and 422 when the new version does not come up. A version still
 loading when a handover begins is not handed over: it stops, and the load
 answers 409.
@@ -136,8 +136,12 @@ when a release needs a full restart instead. Going from v0.1.0 to a later
 release does.
 
 For a full restart, stop the supervisor and start it again with the new
-build. The rooms close with reason `shutdown`. Clients whose session is still
-within its resume window resume it, though not their rooms.
+build. The rooms close with reason `shutdown`, and the games have 10 seconds
+to answer that. Clients whose session is still within its resume window resume
+it, though not their rooms. They get `room.closed` for each room, before the
+bye or when they resume. The server waits 5 seconds for the rooms before it
+disconnects the clients, so players of a game that hangs, or that needs
+longer, may miss it. Their next request to the room gets `not_found`.
 
 The new core brings the Postgres schema up to date before it takes over. Each
 migration keeps the previous release working, so the running core serves on

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -45,8 +46,9 @@ type listening struct {
 // core takes over on the handover socket. With take-over set, it first
 // takes over the sockets, sessions and rooms of the core on the handover
 // socket. ready, when set, learns where the server listens each time it
-// starts serving. At the end it stops the gateway and the games, then the
-// store API, so games can save while their rooms close. A clean stop, and
+// starts serving. At the end it closes the games' rooms while the gateway
+// still tells their players, then stops the gateway and the games, and last
+// the store API, so games can save while their rooms close. A clean stop, and
 // a handover, return nil. A handover that the next core does not see
 // through leaves this core serving, as it takes back what it handed over.
 func run(ctx context.Context, getenv func(string) string, logger *slog.Logger, ready func(listening)) error {
@@ -236,7 +238,17 @@ type core struct {
 	reg      *registry.Registry
 	storeAPI *storeapi.Server
 	socks    sockets
+	// storePassedOn means handOver has closed the store socket here, for the
+	// core that serves on it next.
+	storePassedOn atomic.Bool
 }
+
+// roomCloseWait is how long a stopping core keeps its clients connected so
+// they hear that their rooms closed. Rooms of a game that hangs may close
+// later, and their players are not told. The sessions are saved only
+// after this, so it has to end well before whoever stopped the core kills
+// it, which Docker does after 10 seconds.
+const roomCloseWait = 5 * time.Second
 
 // serve runs the started parts until ctx is done, the gateway or the
 // store API fails, or a core takes over, then stops them in order. When a
@@ -258,6 +270,9 @@ func (c *core) serve(ctx context.Context, ready func(listening)) (*inherited, er
 		l.storeSocket = socks.store.Addr().String()
 		go func() {
 			err := c.storeAPI.Serve(storeCtx, socks.store)
+			if c.storePassedOn.Load() && errors.Is(err, net.ErrClosed) {
+				err = nil
+			}
 			if err != nil {
 				cancel() // stop the rest too
 			}
@@ -276,12 +291,18 @@ func (c *core) serve(ctx context.Context, ready func(listening)) (*inherited, er
 		defer close(regDone)
 		c.reg.Run(regCtx)
 	}()
+	// The runtime and the gateway do not stop with ctx, but one after the
+	// other below. A handover stops the gateway first and freezes the
+	// runtime before that.
+	rtCtx, stopRT := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopRT()
+	rtDone := make(chan struct{})
+	go func() {
+		defer close(rtDone)
+		c.rt.Run(rtCtx)
+	}()
 	var wg sync.WaitGroup
-	wg.Go(func() { c.rt.Run(ctx) })
-
-	// The gateway stops before the runtime, which a handover freezes
-	// in between.
-	gwCtx, stopGW := context.WithCancel(ctx)
+	gwCtx, stopGW := context.WithCancel(context.WithoutCancel(ctx))
 	defer stopGW()
 	gwDone := make(chan error, 1)
 	go func() {
@@ -330,17 +351,30 @@ loop:
 			}
 		}
 	}
-	stopGW()
-	if gwDone != nil {
-		err = errors.Join(err, <-gwDone)
-	}
 	if admin != nil {
 		_ = admin.Close()
 	}
 	if socks.handover != nil {
 		_ = socks.handover.Close()
 	}
+	if gwDone == nil {
+		stopRT()
+	} else {
+		// The gateway outlives the rooms, so their players hear that they
+		// closed, now or when they resume. It takes no more messages for
+		// them.
+		c.gw.Hold()
+		stopRT()
+		select {
+		case <-rtDone:
+		case <-time.After(roomCloseWait):
+			logger.Warn("rooms are slow to close; disconnecting the clients meanwhile")
+		}
+		stopGW()
+		err = errors.Join(err, <-gwDone)
+	}
 	cancel()
+	<-rtDone
 	wg.Wait()
 	stopReg()
 	<-regDone
@@ -387,8 +421,14 @@ func (c *core) handOver(ctx context.Context, conn *net.UnixConn, stopGW context.
 	sessions := c.gw.SavedSessions()
 	// The next core serves on these sockets: the store socket stays, as
 	// the games reach it there, and nothing more arrives here on the
-	// admin and handover sockets.
+	// admin and handover sockets. The store socket closes here as well, so
+	// that a game that connects from now on waits for the next core: this
+	// one would take the connection only to drop it.
 	c.socks.keepUnixPaths()
+	if c.socks.store != nil {
+		c.storePassedOn.Store(true)
+		_ = c.socks.store.Close()
+	}
 	if admin != nil {
 		_ = admin.Close()
 	}

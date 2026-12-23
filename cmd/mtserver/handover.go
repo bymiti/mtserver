@@ -221,7 +221,9 @@ func sendHandover(c *net.UnixConn, names []string, files []*os.File, sessions []
 	_ = c.SetDeadline(time.Now().Add(handoverTimeout))
 	fds := make([]int, len(files))
 	for i, f := range files {
-		fds[i] = int(f.Fd())
+		if fds[i], err = descriptor(f); err != nil {
+			return err
+		}
 	}
 	head := make([]byte, 9)
 	head[0] = 1
@@ -245,6 +247,17 @@ func sendHandover(c *net.UnixConn, names []string, files []*os.File, sessions []
 		return fmt.Errorf("telling the next core to serve: %w", err)
 	}
 	return nil
+}
+
+// descriptor returns the descriptor of f, valid while f stays open. Fd would
+// also make it block, and with it the socket it was duplicated from.
+func descriptor(f *os.File) (fd int, err error) {
+	rc, err := f.SyscallConn()
+	if err != nil {
+		return 0, err
+	}
+	err = rc.Control(func(p uintptr) { fd = int(p) })
+	return fd, err
 }
 
 func stringsValue(ss []string) []any {

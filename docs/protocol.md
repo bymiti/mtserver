@@ -151,8 +151,13 @@ on its connection. The reply's body is a map:
 |---|---|---|
 | `binding` | uint | Binding ID, ≥ 1, carried in every datagram |
 | `key` | bytes | 32-byte key that authenticates the binding's datagrams |
-| `port` | uint | The server's UDP port, on the host the client connected to |
+| `port` | uint | The port the server listens on for datagrams |
 
+- The client sends its datagrams to `port` on the host it connected to. The
+  server does not know of a port mapping in front of it, so a container or a
+  NAT must publish UDP on the same port number. When datagrams reach the
+  server through another host than the connection does, the client has to
+  take that host from its own configuration.
 - A server without UDP answers `not_found`.
 - A new `udp.bind` replaces the session's binding; datagrams of the old one
   are dropped.
@@ -177,6 +182,8 @@ on its connection. The reply's body is a map:
   over everything before it.
 - A datagram is at most **1200 bytes**, header and tag included, so that it
   fits a typical path MTU without fragmentation.
+- Datagrams are authenticated, not encrypted: nobody without the key can
+  forge or change one unnoticed, but anybody on the path can read it.
 
 ### Sequence numbers
 
@@ -188,12 +195,51 @@ older numbers and numbers it has taken.
 
 ### Address
 
-The server sends a binding's datagrams to the address that the latest
-datagram it took for that binding came from, so a client behind a NAT that
-changes its port keeps getting them. Until one arrives, the server sends
-none. After binding, a client sends the datagram `udp.ping`, with no target
-and any body, until it gets `udp.pong` back with the same body; that tells
-the server its address and shows that datagrams get through.
+The key proves which session a datagram belongs to, but not that the client
+receives at the address the datagram names as its source. So the server
+sends a binding's datagrams only to an address the client has **confirmed**.
+These datagrams set the address up. They have no target:
+
+| Name | From | Body |
+|---|---|---|
+| `udp.ping` | client | any |
+| `udp.pong` | server | the body of the ping it answers |
+| `udp.challenge` | server | 8 random bytes |
+| `udp.confirm` | client | the body of the challenge it answers |
+
+1. After binding, the client sends `udp.ping`.
+2. The server takes a datagram from an address that is not the confirmed one
+   and sends `udp.challenge` there. A challenge has about 60 bytes. The
+   server sends at most one every 250 ms on a binding, and repeats the same
+   value while the address stays the same.
+3. The client answers every `udp.challenge` with `udp.confirm`, from the
+   socket the challenge arrived on. When the value is right and comes from
+   the address it was sent to, that address becomes the confirmed one. The
+   server drops any other `udp.confirm` without an answer.
+4. The client sends `udp.ping` again, right after the confirmation. The
+   server answers a ping with `udp.pong` only when it comes from the
+   confirmed address, so a pong shows that datagrams get through both ways
+   and that the server sends the session's datagrams there.
+
+Any of these can get lost, so a client repeats `udp.ping`, for example every
+200 ms, until it gets a pong.
+
+- **Before the first confirmation,** messages to the client go over the
+  connection. The server already takes the client's one-way messages from
+  datagrams.
+- **When the address changes,** as when a NAT gives the client a new port,
+  the next datagram from the new address brings a challenge there. Until the
+  client confirms it, the server keeps sending to the old address. Only the
+  latest new address can be confirmed; each one gets a new value.
+- **A client that ignores challenges** gets everything over its connection.
+- **When no pong comes** within a few seconds, UDP does not work between the
+  client and the server, for example because a firewall blocks it. The
+  client carries on over its connection, which needs nothing from it, and
+  may try again after its network changes.
+- **When pongs stop coming** on an address that was confirmed, the server
+  does not notice and still sends there. A client that wants to notice pings
+  now and then, and sends `udp.bind` again when no pong comes: the new
+  binding has no confirmed address, so its messages go over the connection.
 
 ### Delivery
 
@@ -208,8 +254,8 @@ the server its address and shows that datagrams get through.
   sent there.
 - **Server to client.** Rooms may send messages unreliably
   ([game-contract.md](game-contract.md#host-calls)). Such a message goes in
-  a datagram when the session has a binding whose address the server knows
-  and the message fits; otherwise it goes on the connection like any other.
+  a datagram when the session has a binding with a confirmed address and
+  the message fits; otherwise it goes on the connection like any other.
   A session too busy to take it drops it, and so does one whose client is
   away or far behind ([real-time.md](real-time.md#udp)).
 - **Rate.** Datagrams count against an allowance of their own, as large as

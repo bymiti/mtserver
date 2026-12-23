@@ -492,7 +492,7 @@ export class Session {
       this.#end('frame_too_large', { message: 'a message to resend is larger than the server now accepts' });
       return;
     }
-    for (const m of this.#unacked) this.#transmit(m.payload);
+    for (const m of this.#unacked) this.#transmitNumbered(m.payload);
   }
 
   /**
@@ -622,12 +622,20 @@ export class Session {
     this.#lastSent = id;
     this.#unacked.push({ id, payload });
     this.#unackedBytes += payload.length;
-    if (this.#ready) {
-      this.#transmit(payload);
-      this.#sentSincePing += payload.length;
-      if (this.#sentSincePing >= PING_AFTER_BYTES) this.#ping();
-    }
+    if (this.#ready) this.#transmitNumbered(payload);
     return id;
+  }
+
+  /**
+   * Sends a session message now, and asks the server to acknowledge what it
+   * has received once enough was sent, so that steady sending or a large
+   * replay does not run into the limit on unacknowledged bytes.
+   * @param {Uint8Array} payload The message.
+   */
+  #transmitNumbered(payload) {
+    this.#transmit(payload);
+    this.#sentSincePing += payload.length;
+    if (this.#sentSincePing >= PING_AFTER_BYTES) this.#ping();
   }
 
   // Heartbeats.

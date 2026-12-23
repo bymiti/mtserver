@@ -279,6 +279,20 @@ test('unacknowledged sends are limited to 4 MiB', async () => {
   assert.deepEqual(ids(h.socket.take()), [sent + 1]);
 });
 
+test('a large replay is acknowledged without waiting for the next heartbeat', async () => {
+  const h = await Harness.start();
+  h.socket.drop();
+  const body = new Uint8Array(60000);
+  const held = Math.floor(4194304 / 60015);
+  for (let i = 0; i < held; i++) h.client.send(null, 'x', body);
+  assert.throws(() => h.client.send(null, 'x', body), { code: 'backpressure' });
+  h.clock.advance(250);
+  h.resume(0);
+  const resent = h.socket.take();
+  assert.deepEqual(ids(ofKind(resent, Kind.MESSAGE)), Array.from({ length: held }, (_, i) => i + 1));
+  assert.equal(ofKind(resent, Kind.PING).length, 3, 'one ping for each MiB');
+});
+
 test('a server ping is answered with a pong that acknowledges what arrived', async () => {
   const h = await Harness.start();
   h.push({ kind: Kind.MESSAGE, name: 'a' });

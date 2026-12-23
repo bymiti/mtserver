@@ -36,6 +36,9 @@ type conn struct {
 	// excess bounds the messages refused by readLoop instead of waiting for
 	// pace. Only the reader uses it.
 	excess pacer
+	// overSince is when the client last went over its pace, or zero once it
+	// has slowed down again. Only the reader uses it.
+	overSince time.Time
 	// refusedAt is when the client was last told that one-way messages
 	// were refused. Only the reader uses it.
 	refusedAt time.Time
@@ -278,11 +281,12 @@ func (c *conn) readLoop(sess *session) *fatal {
 		// A client over its rate waits here, before its message is counted,
 		// so none is lost: one still waiting when the connection closes is
 		// sent again after a resume. But its acknowledgements wait in the
-		// same line. When the session suffers from that, the server refuses
-		// what is in front of them instead of waiting.
+		// same line. When the session suffers from that, and the client has
+		// been over its rate for more than a moment, the server refuses what
+		// is in front of them instead of waiting.
 		now := time.Now()
 		wait := c.pace.take(now, size)
-		refuse := wait > 0 && isSessionKind(m.Kind) && sess.starved(c)
+		refuse := c.overLong(now, wait) && isSessionKind(m.Kind) && sess.starved(c)
 		if refuse {
 			c.pace.giveBack(size)
 			wait = c.excess.take(now, size)
@@ -302,6 +306,29 @@ func (c *conn) readLoop(sess *session) *fatal {
 			return f
 		}
 	}
+}
+
+// refuseAfter is how long a client may stay over its pace before its
+// messages can be refused. A burst a little over the allowance takes less
+// and only waits, even from a client that is behind for another reason, such
+// as one that has just resumed.
+const refuseAfter = time.Second
+
+// overLong notes whether the message that has to wait for wait is over the
+// client's pace, and reports whether it is and the client has been over for
+// refuseAfter. Single messages that find room in between do not show that
+// the client slowed down, only an allowance that fills up again does.
+func (c *conn) overLong(now time.Time, wait time.Duration) bool {
+	if wait == 0 {
+		if c.pace.recovered() {
+			c.overSince = time.Time{}
+		}
+		return false
+	}
+	if c.overSince.IsZero() {
+		c.overSince = now
+	}
+	return now.Sub(c.overSince) >= refuseAfter
 }
 
 // isSessionKind reports whether k numbers its messages, unlike heartbeats

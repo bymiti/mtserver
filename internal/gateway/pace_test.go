@@ -28,7 +28,7 @@ func TestChattyClientKeepsUp(t *testing.T) {
 		body       []byte
 		unreliable bool
 	}{
-		"reliable events":  {limit: 128},
+		"reliable events":  {limit: 512},
 		"unreliable state": {limit: DefaultReplayLimit, body: make([]byte, 4000), unreliable: true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -162,6 +162,45 @@ func TestRefusedRequestIsAnswered(t *testing.T) {
 	// 200 excess messages are free, the rest take their time at 100 a second.
 	if took := time.Since(start); took < 500*time.Millisecond {
 		t.Fatalf("%d requests took %v: the refused ones have no limit", n, took)
+	}
+}
+
+// TestShortBurstOfAClientBehind has a client that is behind, and so loses
+// unreliable messages, send a burst a little over its allowance, as one does
+// that resumes with messages waiting. All it takes is a short wait, so none
+// of its requests is refused.
+func TestShortBurstOfAClientBehind(t *testing.T) {
+	e := newEnv(t, func(c *Config) { c.MessageRate = 100 })
+	conn, id := rawSession(t, testclient.TCP(e.tcp))
+	for range behindMessages {
+		e.pushFromRoom(t, id, "event", nil)
+	}
+	sess := e.srv.lookupSession(id)
+	eventually(t, "the session to be behind", sess.behind)
+	m := protocol.Message{Kind: protocol.KindMessage, Name: "state"}
+	if err := e.router.ToClientUnreliable(bus.Room(testRoom), id, m); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the state to be dropped", func() bool {
+		sess.mu.Lock()
+		defer sess.mu.Unlock()
+		return sess.dropped
+	})
+	const n = 240 // 40 over the burst
+	go func() {
+		for i := range uint64(n) {
+			m := protocol.Message{Kind: protocol.KindRequest, ID: i + 1, Target: roomTarget, Name: "echo"}
+			p, _ := m.Marshal()
+			if conn.Write(context.Background(), p) != nil {
+				return
+			}
+		}
+	}()
+	for range n {
+		m := readUntil(t, conn, func(m protocol.Message) bool { return m.ReplyTo != 0 })
+		if m.Kind == protocol.KindError {
+			t.Fatalf("request %d was refused: %v", m.ReplyTo, m.Body)
+		}
 	}
 }
 

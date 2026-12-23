@@ -555,10 +555,11 @@ them ([getting-started.md](getting-started.md#limits)).
   count as well. Past that, the server reads the connection more slowly, so
   all messages, pings included, arrive later.
 - **Refused messages.** A client that stays over the pace also delays its own
-  acknowledgements, which wait behind its messages. Once messages to the
-  client are dropped for that, or it leaves 2048 messages or 3.5 MiB
-  unacknowledged, the server stops waiting and refuses the messages that are
-  over the pace, until an acknowledgement arrives. A refused request gets
+  acknowledgements, which wait behind its messages. Once it has been over the
+  pace for a second, and messages to it are being dropped or it leaves 2048
+  messages or 3.5 MiB unacknowledged, the server stops waiting and refuses the
+  messages that are over the pace, until an acknowledgement arrives. A short
+  burst over the pace only waits. A refused request gets
   `rate_limited`. For refused one-way messages the client gets one
   unsolicited `rate_limited` error a second at most. All of them count as
   received. A client that sends inputs often, such as with every frame it

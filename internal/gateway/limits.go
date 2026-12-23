@@ -155,6 +155,11 @@ func (p *pacer) take(now time.Time, size int) time.Duration {
 	return wait
 }
 
+// recovered reports whether a quarter of each burst is available again.
+func (p *pacer) recovered() bool {
+	return p.messages.tokens >= p.messages.burst/4 && p.bytes.tokens >= p.bytes.burst/4
+}
+
 // giveBack takes back the charge of one message of size bytes.
 func (p *pacer) giveBack(size int) {
 	p.messages.tokens++

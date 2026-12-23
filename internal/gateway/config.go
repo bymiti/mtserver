@@ -58,8 +58,8 @@ type Config struct {
 	// MessageRate is how many frames a second a client may send on one
 	// connection, with a burst of twice that. WebSocket pings and pongs
 	// count too. The server reads a faster client more slowly. Only when the
-	// client's acknowledgements then come so late that its session suffers
-	// does it refuse messages, with rate_limited. A UDP binding has the same
+	// client stays over the rate and its acknowledgements come so late that
+	// its session suffers does it refuse messages, with rate_limited. A UDP binding has the same
 	// allowance of its own, and datagrams past it are dropped.
 	MessageRate int
 	// ByteRate is the same for payload bytes, counted before or after

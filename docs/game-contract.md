@@ -315,7 +315,8 @@ A host call about a room is lost when the game sends it after its last answer
 to `room.sync` and before the new core has the answer to `game.attach`: a
 message without a trace but a line in the core's log, a request with
 `not_found`. That happens to what the game sends on its own, such as from a
-background task, not to what it sends while it handles an event. While another room of the game hangs, this lasts up to 15 s.
+background task, not to what it sends while it handles an event. While another
+room of the game hangs, this lasts up to 15 s.
 A game that sends on its own holds such calls back from its answer to
 `room.sync` until the next event about the room, or repeats what matters.
 

@@ -62,7 +62,8 @@ type room struct {
 	sub    bus.Subscription
 	events *queue[any]
 	done   chan struct{} // closed once the loop has returned
-	// release, when set, frees the room's link once the room has closed.
+	// release, when set, frees the room's link once the game has closed the
+	// room.
 	release func()
 	// creator joins first, before the loop takes anything else, so the
 	// creator is the room's first player and owner.
@@ -457,6 +458,11 @@ func (r *room) finish(c closeRoom) {
 	clear(r.timers)
 	players := slices.Sorted(maps.Keys(r.members))
 	r.mu.Unlock()
+	// Another room may open once this one is removed, and telling the
+	// players below may take long, so the room's memory is freed first.
+	if r.release != nil {
+		r.release()
+	}
 	r.g.removeRoom(r)
 
 	closed := protocol.ErrorBody{Code: protocol.CodeNotFound, Text: "the room closed"}
@@ -475,9 +481,6 @@ func (r *room) finish(c closeRoom) {
 	for _, p := range players {
 		r.deliver(p, protocol.Message{Kind: protocol.KindMessage, Name: contract.ClientRoomClosed,
 			Body: map[string]any{"reason": c.reason}})
-	}
-	if r.release != nil {
-		r.release()
 	}
 	r.g.log.Info("room closed", "room", r.id, "reason", c.reason)
 }

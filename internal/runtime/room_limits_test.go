@@ -203,6 +203,61 @@ func TestRoomLimits(t *testing.T) {
 		}
 	})
 
+	t.Run("WASM room closing for a stalled player", func(t *testing.T) {
+		e := startRuntimeWith(t, func(c *Config) { c.MaxWASMRooms = 1 }, wasmSpec(probeWASM(t), 1, "probe", 0))
+		// The welcome and the answer fill ada's buffer, so ada never takes
+		// the message that the room closed.
+		sub, err := e.bus.Subscribe(bus.Session("ada"), 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(sub.Close)
+		ada := &player{t: t, id: "ada", bus: e.bus, sub: sub}
+		g := e.rt.games[0]
+		eventually(t, "the module to load", func() bool {
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			return g.current.module != nil
+		})
+		if _, err := ada.publish(bus.Game(1), protocol.KindRequest, contract.ClientCreateRoom, nil); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "ada to stall", func() bool { return len(sub.C()) == 2 })
+		rooms := g.sortedRooms()
+		if len(rooms) != 1 {
+			t.Fatalf("%d rooms are open, want 1", len(rooms))
+		}
+		ada.tell(bus.Room(rooms[0].id), "close", nil)
+		eventually(t, "the room to give its place back", func() bool { return len(g.sortedRooms()) == 0 })
+		// Another room may open now, so the memory of this one must be free.
+		if !rooms[0].link.(*instance).mod.IsClosed() {
+			t.Fatal("the room gave its place back before its instance stopped")
+		}
+	})
+
+	t.Run("taken over", func(t *testing.T) {
+		spec := spawnSpec(socketDir(t), 1, "probe", 0)
+		old := startRuntime(t, spec)
+		ada := old.player(t, "ada")
+		ids := []uint64{ada.createRoom(1, nil), ada.createRoom(1, nil), ada.createRoom(1, nil)}
+		h := old.rt.Freeze()
+		old.stop()
+
+		// The new core allows fewer rooms than it takes over.
+		next := adoptRuntimeWith(t, h, old.reg, func(c *Config) { c.MaxRooms, c.MaxRoomsPerSession = 3, 2 }, spec)
+		ada = next.player(t, "ada")
+		bob := next.player(t, "bob")
+		next.run(t)
+		for _, id := range ids {
+			wantReply(t, ada.request(bus.Room(id), contract.ClientRoomInfo, nil))
+		}
+		bob.refusedCreate(1, refusedMaxRooms)
+		ada.leave(ids[0])
+		eventually(t, "a place in total", func() bool { return len(next.reg.Rooms()) == 2 })
+		ada.refusedCreate(1, refusedMaxRoomsPerSession)
+		bob.createRoom(1, nil)
+	})
+
 	t.Run("defaults and off", func(t *testing.T) {
 		ada := start(t, nil).player(t, "ada")
 		for range DefaultMaxRoomsPerSession {

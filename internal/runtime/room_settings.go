@@ -1,10 +1,11 @@
 package runtime
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"maps"
-	"reflect"
+	"slices"
 	"unicode/utf8"
 
 	"github.com/bymiti/mtserver/internal/contract"
@@ -12,11 +13,15 @@ import (
 )
 
 // Limits on room and user variables. A change event carries at most a
-// whole set, so it fits the smallest frame any client accepts.
+// whole set, so it fits the smallest frame any client accepts. The limits on
+// nesting and values keep a full page of a room list, which holds the sets
+// of MaxListLimit rooms, far below what one encoded value may hold.
 const (
 	MaxVars        = 32   // variables in one set
 	MaxVarNameLen  = 64   // bytes in a variable's name
 	MaxVarsBytes   = 2048 // encoded size of one set, and of one change
+	MaxVarsDepth   = 8    // nesting of one set, which is itself level 1
+	MaxVarsValues  = 128  // values in one set, itself and all nested ones included
 	MaxPasswordLen = 255  // bytes in a room password
 )
 
@@ -129,7 +134,8 @@ func applyVars(cur map[string]any, change any) (map[string]any, map[string]any, 
 	return next, cm, nil
 }
 
-// checkVarsSize checks that vars encodes within MaxVarsBytes.
+// checkVarsSize checks that vars encodes within MaxVarsBytes and keeps to
+// MaxVarsDepth and MaxVarsValues.
 func checkVarsSize(vars map[string]any) error {
 	b, err := wire.Marshal(vars)
 	if err != nil {
@@ -138,7 +144,33 @@ func checkVarsSize(vars map[string]any) error {
 	if len(b) > MaxVarsBytes {
 		return fmt.Errorf("the variables take %d bytes, over %d", len(b), MaxVarsBytes)
 	}
+	if d := depthOf(vars); d > MaxVarsDepth {
+		return fmt.Errorf("the variables nest %d levels deep, over %d", d, MaxVarsDepth)
+	}
+	if n := countValues(vars); n > MaxVarsValues {
+		return fmt.Errorf("the variables hold %d values, over %d", n, MaxVarsValues)
+	}
 	return nil
+}
+
+// depthOf returns how deep v nests, as wire's encoder counts it against
+// wire.MaxDepth: an array or map is one level deeper than what it holds,
+// and any other value is level 0.
+func depthOf(v any) int {
+	deepest := 0
+	switch x := v.(type) {
+	case []any:
+		for _, el := range x {
+			deepest = max(deepest, depthOf(el))
+		}
+	case map[string]any:
+		for _, el := range x {
+			deepest = max(deepest, depthOf(el))
+		}
+	default:
+		return 0
+	}
+	return deepest + 1
 }
 
 // parseFilters reads a filter map: variable names and the values they must
@@ -154,8 +186,8 @@ func parseFilters(v any) (map[string]any, error) {
 	return m, nil
 }
 
-// matches reports whether vars holds every filter's value, of the same
-// type, and lacks every variable a null filter names.
+// matches reports whether vars holds a value equal to every filter's, as
+// equalValues compares them, and lacks every variable a null filter names.
 func matches(vars, filters map[string]any) bool {
 	for name, want := range filters {
 		got, ok := vars[name]
@@ -165,9 +197,36 @@ func matches(vars, filters map[string]any) bool {
 			}
 			continue
 		}
-		if !ok || !reflect.DeepEqual(got, want) {
+		if !ok || !equalValues(got, want) {
 			return false
 		}
 	}
 	return true
+}
+
+// equalValues reports whether two decoded values are equal. An int and a
+// uint of the same value are equal, at any depth, as many languages have
+// one integer type for both. Any other two values of different types
+// differ, an integer and a float included.
+func equalValues(a, b any) bool {
+	switch x := a.(type) {
+	case int64:
+		if y, ok := b.(uint64); ok {
+			return x >= 0 && uint64(x) == y
+		}
+	case uint64:
+		if y, ok := b.(int64); ok {
+			return y >= 0 && x == uint64(y)
+		}
+	case []byte:
+		y, ok := b.([]byte)
+		return ok && bytes.Equal(x, y)
+	case []any:
+		y, ok := b.([]any)
+		return ok && slices.EqualFunc(x, y, equalValues)
+	case map[string]any:
+		y, ok := b.(map[string]any)
+		return ok && maps.EqualFunc(x, y, equalValues)
+	}
+	return a == b
 }

@@ -93,6 +93,10 @@ func (r *room) core(e bus.Envelope, session string, member bool) *closeRoom {
 	case contract.ClientRoomInfo:
 		answer(r.info())
 	case contract.ClientRoomMessage:
+		if err := checkRelay(m.Body); err != nil {
+			rt.answerError(e, protocol.ErrorBody{Code: protocol.CodeBadRequest, Text: err.Error()})
+			return nil
+		}
 		r.broadcast(contract.ClientRoomMessage, map[string]any{"player": session, "body": m.Body}, nil)
 		answer(nil)
 	case contract.ClientSetRoomVars, contract.ClientRoomSettings:

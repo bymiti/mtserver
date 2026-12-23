@@ -54,6 +54,17 @@ type version struct {
 	loading bool
 }
 
+const (
+	// lastDetachWait is how long a detach may still take once a freeze has
+	// run out of time. A game that works answers at once, even while one of
+	// its rooms hangs, and so keeps its other rooms.
+	lastDetachWait = time.Second
+	// silentStopTimeout is how long a game process that did not take a
+	// detach has after SIGTERM before it is killed. It most likely hangs,
+	// and the freeze waits for it.
+	silentStopTimeout = time.Second
+)
+
 // adoption is a game process connection taken over from another core.
 type adoption struct {
 	conn     *gameConn
@@ -239,8 +250,8 @@ func (v *version) connect(ctx context.Context, proc *process) (*gameConn, chan s
 // serve waits until the connection is lost, the process exits or the
 // version stops. lost reports the first two, after the version's rooms
 // have closed and its process has stopped. A version that stops for a
-// handover detaches from the game and leaves its process running;
-// otherwise its process stops.
+// handover detaches from the game and leaves its process running, unless
+// the game does not take the detach; otherwise its process stops.
 func (v *version) serve(ctx context.Context, conn *gameConn, readDone chan struct{}, proc *process) (lost bool) {
 	var exited <-chan struct{}
 	if proc != nil {
@@ -256,7 +267,13 @@ func (v *version) serve(ctx context.Context, conn *gameConn, readDone chan struc
 		}
 		v.g.mu.Unlock()
 		if handover {
-			v.detach(conn, readDone)
+			if !v.detach(conn, readDone) && proc != nil {
+				// The next core gets no process, so it starts one.
+				proc.stop(silentStopTimeout)
+				v.g.mu.Lock()
+				v.proc = nil
+				v.g.mu.Unlock()
+			}
 			return false
 		}
 		conn.close()
@@ -280,16 +297,29 @@ func (v *version) serve(ctx context.Context, conn *gameConn, readDone chan struc
 }
 
 // detach tells the game that another core takes over its rooms, so it
-// keeps them, and drops the connection.
-func (v *version) detach(conn *gameConn, readDone chan struct{}) {
+// keeps them, and drops the connection. It reports whether the game
+// answered.
+func (v *version) detach(conn *gameConn, readDone chan struct{}) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), v.cfg().CallTimeout)
 	defer cancel()
-	if _, err := conn.call(ctx, protocol.Target{}, contract.Detach, nil); err != nil {
-		v.log.Warn("game did not take the detach; it may close its rooms", "err", err)
-	}
+	defer context.AfterFunc(v.g.callCtx, func() {
+		t := time.NewTimer(lastDetachWait)
+		defer t.Stop()
+		select {
+		case <-t.C:
+			cancel()
+		case <-ctx.Done():
+		}
+	})()
+	_, err := conn.call(ctx, protocol.Target{}, contract.Detach, nil)
 	conn.close()
 	<-readDone
+	if err != nil {
+		v.log.Warn("game did not take the detach; its rooms are lost", "err", err)
+		return false
+	}
 	v.log.Info("game detached for a handover")
+	return true
 }
 
 // lose closes every room of the version on a lost connection without

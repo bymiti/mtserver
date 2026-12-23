@@ -37,6 +37,11 @@ type game struct {
 	// reclaimed closes once run has stopped the game processes earlier
 	// cores left running for versions this runtime does not run.
 	reclaimed chan struct{}
+	// callCtx bounds the calls to the game about its rooms. cancelCalls
+	// ends it, and with it the calls under way, once a freeze runs out of
+	// time.
+	callCtx     context.Context
+	cancelCalls context.CancelFunc
 
 	mu       sync.Mutex
 	versions []*version // loaded versions, oldest first
@@ -64,6 +69,7 @@ func newGame(rt *Runtime, spec Spec) (*game, error) {
 
 		reclaimed: make(chan struct{}),
 	}
+	g.callCtx, g.cancelCalls = context.WithCancel(context.Background())
 	v := g.addVersionLocked(spec)
 	g.current = v
 	go g.serveBus()
@@ -239,7 +245,7 @@ func (g *game) createRoom(e bus.Envelope, c createSpec) {
 		}
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), g.rt.cfg.CallTimeout)
+	ctx, cancel := context.WithTimeout(g.callCtx, g.rt.cfg.CallTimeout)
 	defer cancel()
 	id, err := g.rt.cfg.Registry.NewID(ctx)
 	if err != nil {
@@ -360,10 +366,14 @@ func (g *game) sessionEnded(session string) {
 	}
 }
 
+// silentText tells a client that the game did not answer its request.
+const silentText = "the game did not answer"
+
 // unanswered reports whether err is that of a call the game did not answer
-// in time, though its link still works: the game may handle the call yet.
+// in time, or before a freeze ran out of time, though its link still
+// works: the game may handle the call yet.
 func unanswered(err error) bool {
-	return errors.Is(err, context.DeadlineExceeded) &&
+	return (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) &&
 		!errors.Is(err, errConnLost) && !errors.Is(err, errInstanceLost)
 }
 
@@ -386,9 +396,9 @@ func (g *game) errorFor(err error) protocol.ErrorBody {
 		return protocol.ErrorBody{Code: protocol.CodeBadRequest, Text: unsendableText}
 	case errors.Is(err, errConnLost):
 		return protocol.ErrorBody{Code: protocol.CodeInternal, Text: "the game is not running"}
-	case errors.Is(err, context.DeadlineExceeded):
+	case unanswered(err):
 		g.log.Warn("game did not answer in time")
-		return protocol.ErrorBody{Code: protocol.CodeInternal, Text: "the game did not answer"}
+		return protocol.ErrorBody{Code: protocol.CodeInternal, Text: silentText}
 	}
 	g.log.Warn("call to game failed", "err", err)
 	return protocol.ErrorBody{Code: protocol.CodeInternal, Text: "the game failed"}

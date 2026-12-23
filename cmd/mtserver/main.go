@@ -101,9 +101,11 @@ func run(ctx context.Context, getenv func(string) string, logger *slog.Logger, r
 		}
 		if in != nil {
 			// The sessions come back first, so what the adopted rooms send
-			// their players waits for them.
+			// their players waits for them. A core told to stop still takes
+			// the rooms back: serve then closes them and stops their game
+			// processes, as on any stop.
 			c.gw.Restore(in.sessions)
-			if err := c.rt.Adopt(ctx, in.runtime); err != nil {
+			if err := c.rt.Adopt(context.WithoutCancel(ctx), in.runtime); err != nil {
 				// CheckHandover passed, so only the bus can fail here.
 				logger.Error("taking the rooms back", "err", err)
 			}
@@ -115,7 +117,9 @@ func run(ctx context.Context, getenv func(string) string, logger *slog.Logger, r
 		// The next core failed after this one froze: this core takes
 		// over from itself.
 		in = next
-		logger.Warn("the next core did not take over; carrying on", "err", err)
+		if ctx.Err() == nil {
+			logger.Warn("the next core did not take over; carrying on", "err", err)
+		}
 	}
 }
 
@@ -320,7 +324,7 @@ loop:
 			break loop
 		case conn := <-reqs:
 			var frozen bool
-			if frozen, next, err = c.handOver(conn, stopGW, gwDone, admin); frozen {
+			if frozen, next, err = c.handOver(ctx, conn, stopGW, gwDone, admin); frozen {
 				gwDone, handedOver = nil, next == nil
 				break loop
 			}
@@ -361,8 +365,10 @@ loop:
 // Once that core confirms it is ready, this one tells it to serve and
 // stops. When it does not, it has not served, so this core takes back
 // what it handed over: handOver returns that as next, for run to serve
-// again on the same sockets.
-func (c *core) handOver(conn *net.UnixConn, stopGW context.CancelFunc, gwDone <-chan error, admin *http.Server) (frozen bool, next *inherited, err error) {
+// again on the same sockets. It does the same without asking the next core
+// when ctx ends during the freeze, which cuts the freeze short: run then
+// stops the core with everything it runs.
+func (c *core) handOver(ctx context.Context, conn *net.UnixConn, stopGW context.CancelFunc, gwDone <-chan error, admin *http.Server) (frozen bool, next *inherited, err error) {
 	defer func() { _ = conn.Close() }()
 	names, files, err := c.socks.files()
 	if err != nil {
@@ -373,7 +379,9 @@ func (c *core) handOver(conn *net.UnixConn, stopGW context.CancelFunc, gwDone <-
 	defer closeFiles(files)
 	c.logger.Info("handing over to the next core")
 	c.gw.Hold()
-	h := c.rt.Freeze()
+	freezeCtx, cancel := context.WithTimeout(ctx, freezeBudget)
+	h := c.rt.Freeze(freezeCtx)
+	cancel()
 	stopGW()
 	gwErr := <-gwDone
 	sessions := c.gw.SavedSessions()
@@ -387,11 +395,15 @@ func (c *core) handOver(conn *net.UnixConn, stopGW context.CancelFunc, gwDone <-
 	if c.socks.handover != nil {
 		_ = c.socks.handover.Close()
 	}
-	herr := sendHandover(conn, names, files, sessions, h)
-	if herr == nil {
-		return true, nil, gwErr
+	var herr error
+	if ctx.Err() != nil {
+		c.logger.Info("stopping instead of handing over")
+	} else {
+		if herr = sendHandover(conn, names, files, sessions, h); herr == nil {
+			return true, nil, gwErr
+		}
+		c.logger.Error("the next core did not take over", "err", herr)
 	}
-	c.logger.Error("the next core did not take over", "err", herr)
 	in := &inherited{sessions: sessions, runtime: h}
 	if in.socks, err = socketsFrom(names, files); err != nil {
 		return true, nil, errors.Join(gwErr, herr, err)

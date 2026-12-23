@@ -79,6 +79,10 @@ type room struct {
 	// tick and the one-way messages waiting for the next one.
 	ticks   uint64
 	waiting []any
+
+	// silent means the game left a call unanswered, in time or before a
+	// freeze ran out of time. Only the loop uses it.
+	silent bool
 }
 
 func newRoom(g *game, v *version, lnk link, info gameInfo, id uint64, sub bus.Subscription, settings roomSettings) *room {
@@ -329,11 +333,20 @@ func (r *room) isMember(session string) bool {
 	return ok
 }
 
-// call sends the game a request about the room.
+// call sends the game a request about the room, unless a freeze has run
+// out of time. Only the loop calls it.
 func (r *room) call(name string, body any) (any, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), r.g.rt.cfg.CallTimeout)
+	ctx, cancel := context.WithTimeout(r.g.callCtx, r.g.rt.cfg.CallTimeout)
 	defer cancel()
-	return r.link.call(ctx, r.target(), name, body)
+	var answer any
+	err := ctx.Err()
+	if err == nil {
+		answer, err = r.link.call(ctx, r.target(), name, body)
+	}
+	if unanswered(err) {
+		r.silent = true
+	}
+	return answer, err
 }
 
 // notify sends the game a message about the room. A lost link closes the

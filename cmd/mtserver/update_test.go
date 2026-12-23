@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bymiti/mtserver/internal/contract"
 	"github.com/bymiti/mtserver/internal/protocol"
 	"github.com/bymiti/mtserver/internal/storeapi"
 	"github.com/bymiti/mtserver/internal/testclient"
@@ -253,6 +254,52 @@ type supervisorProcess struct {
 	err  error
 }
 
+// startSupervisor runs "server supervise" with extra added to the
+// environment, listening for clients on free ports. When the test ends, the
+// supervisor is killed with every core and every process of the games,
+// whose command lines are given.
+func startSupervisor(t *testing.T, server string, games []string, extra ...string) *supervisorProcess {
+	t.Helper()
+	var env []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "MTSERVER_") {
+			env = append(env, kv)
+		}
+	}
+	env = append(env, envTCPAddr+"=127.0.0.1:0", envWSAddr+"=127.0.0.1:0", envUDPAddr+"=127.0.0.1:0")
+	env = append(env, extra...)
+	outFile, err := os.Create(filepath.Join(filepath.Dir(server), "out.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = outFile.Close() }()
+	p := &supervisorProcess{out: outFile.Name(), done: make(chan struct{})}
+	p.cmd = exec.CommandContext(context.Background(), server, "supervise") // stopped by the test, by signal
+	p.cmd.Env = env
+	p.cmd.Stdout, p.cmd.Stderr = outFile, outFile
+	if err := p.cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		p.err = p.cmd.Wait()
+		close(p.done)
+	}()
+	t.Cleanup(func() {
+		// Whatever is left, cores in their own process groups and game
+		// processes included, is killed.
+		_ = p.cmd.Process.Kill()
+		<-p.done
+		pids := processesOf(t, server)
+		for _, g := range games {
+			pids = append(pids, processesOf(t, strings.Fields(g)...)...)
+		}
+		for _, pid := range pids {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	})
+	return p
+}
+
 func (p *supervisorProcess) output(t *testing.T) string {
 	t.Helper()
 	b, err := os.ReadFile(p.out)
@@ -341,18 +388,9 @@ func TestCoreUpdate(t *testing.T) {
 	}
 	matches := deleteMatchesAtEnd(t, pgURL)
 
-	var env []string
-	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "MTSERVER_") {
-			env = append(env, kv)
-		}
-	}
-	env = append(env,
+	p := startSupervisor(t, server, []string{game},
 		envPostgresURL+"="+pgURL,
 		envRedisURL+"="+redisURL,
-		envTCPAddr+"=127.0.0.1:0",
-		envWSAddr+"=127.0.0.1:0",
-		envUDPAddr+"=127.0.0.1:0",
 		envStoreSocket+"="+filepath.Join(dir, "store.sock"),
 		envHandoverSocket+"="+filepath.Join(dir, "handover.sock"),
 		envAdminToken+"="+testAdminToken,
@@ -360,31 +398,6 @@ func TestCoreUpdate(t *testing.T) {
 		envCoreCommand+"="+coreCmd,
 		envGames+"=1:tictactoe:spawn:"+game,
 	)
-	outFile, err := os.Create(filepath.Join(dir, "out.log"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = outFile.Close() }()
-	p := &supervisorProcess{out: outFile.Name(), done: make(chan struct{})}
-	p.cmd = exec.CommandContext(context.Background(), server, "supervise") // stopped by the test, by signal
-	p.cmd.Env = env
-	p.cmd.Stdout, p.cmd.Stderr = outFile, outFile
-	if err := p.cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	go func() {
-		p.err = p.cmd.Wait()
-		close(p.done)
-	}()
-	t.Cleanup(func() {
-		// Whatever is left, cores in their own process groups and game
-		// processes included, is killed.
-		_ = p.cmd.Process.Kill()
-		<-p.done
-		for _, pid := range append(processesOf(t, server), processesOf(t, game)...) {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-		}
-	})
 
 	p.waitLog(t, `msg="mtserver started"`, 1)
 	m := startedLine.FindStringSubmatch(p.output(t))
@@ -646,5 +659,229 @@ func TestCoreUpdateFailsAfterFreeze(t *testing.T) {
 		}
 	case <-time.After(30 * time.Second):
 		t.Fatal("the core that took over did not stop")
+	}
+}
+
+// hungGame is a second tic-tac-toe game whose process a test stops with
+// SIGSTOP, so it hangs with its socket open.
+type hungGame struct {
+	command string   // what the server starts
+	args    []string // the command line of its process
+}
+
+// buildHungGame writes the second game's command into dir, running bin.
+func buildHungGame(t *testing.T, dir, bin string) hungGame {
+	t.Helper()
+	command := filepath.Join(dir, "second.sh")
+	script := "#!/bin/sh\nexec " + strconv.Quote(bin) + " -name " + secondName + "\n"
+	if err := os.WriteFile(command, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return hungGame{command: command, args: []string{bin, "-name", secondName}}
+}
+
+// hang stops the game's process and returns its ID.
+func (g hungGame) hang(t *testing.T) int {
+	t.Helper()
+	pids := processesOf(t, g.args...)
+	if len(pids) != 1 {
+		t.Fatalf("second game processes %v, want one", pids)
+	}
+	if err := syscall.Kill(pids[0], syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	return pids[0]
+}
+
+// TestUpdateWithAHungGame updates the core while the process of one of its
+// two games hangs with several requests waiting. The update goes through:
+// the other game's match carries on in its process with both sessions, and
+// the hung game's players hear that their room is lost and play a new match
+// in a fresh process.
+func TestUpdateWithAHungGame(t *testing.T) {
+	pgURL := os.Getenv("MTSERVER_TEST_POSTGRES_URL")
+	redisURL := os.Getenv("MTSERVER_TEST_REDIS_URL")
+	if pgURL == "" || redisURL == "" {
+		t.Skip("MTSERVER_TEST_POSTGRES_URL and MTSERVER_TEST_REDIS_URL must both be set")
+	}
+	dir, err := os.MkdirTemp("", "gs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	game := buildTicTacToe(t, dir)
+	hung := buildHungGame(t, dir, game)
+	t.Cleanup(func() {
+		for _, pid := range append(processesOf(t, game), processesOf(t, hung.args...)...) {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	})
+	matches := deleteMatchesAtEnd(t, pgURL)
+	env := map[string]string{
+		envPostgresURL:    pgURL,
+		envRedisURL:       redisURL,
+		envTCPAddr:        "127.0.0.1:0",
+		envWSAddr:         "127.0.0.1:0",
+		envUDPAddr:        "127.0.0.1:0",
+		envStoreSocket:    filepath.Join(dir, "store.sock"),
+		envHandoverSocket: filepath.Join(dir, "handover.sock"),
+		envGames:          "1:tictactoe:spawn:" + game + ",3:" + secondName + ":spawn:" + hung.command,
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	start := func(env map[string]string) (<-chan listening, <-chan error) {
+		ready := make(chan listening, 4)
+		done := make(chan error, 1)
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		go func() { done <- run(ctx, envMap(env), logger, func(l listening) { ready <- l }) }()
+		return ready, done
+	}
+	serving := func(ready <-chan listening, done <-chan error) listening {
+		t.Helper()
+		select {
+		case l := <-ready:
+			return l
+		case err := <-done:
+			t.Fatalf("run: %v", err)
+		case <-time.After(45 * time.Second):
+			t.Fatal("the core did not start serving")
+		}
+		return listening{}
+	}
+	stopped := func(what string, done <-chan error) {
+		t.Helper()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("%s returned %v", what, err)
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatalf("%s did not stop", what)
+		}
+	}
+
+	oldReady, oldDone := start(env)
+	tcp := testclient.TCP(serving(oldReady, oldDone).tcp)
+	ada, bob := connectPlayer(t, tcp), connectPlayer(t, tcp)
+	cy, dan := connectPlayer(t, tcp), connectPlayer(t, tcp)
+	room := startMatch(t, spawnedGame, ada, bob)
+	play(t, room, ada, bob, 4, 0)
+	gamePIDs := processesOf(t, game)
+	lost := startMatch(t, secondGame, cy, dan)
+	hungPID := hung.hang(t)
+	// Waiting for each of these in turn would take far longer than the next
+	// core waits.
+	asked := make([]uint64, 10)
+	for i := range asked {
+		if asked[i], err = cy.c.Request(testContext(t), lost, "move", map[string]any{"cell": uint64(i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The server has taken a client's messages in once it answers a later
+	// one, here with an error, as it has no such request.
+	cy.call(protocol.Target{}, "nothing", nil)
+
+	takeOver := maps.Clone(env)
+	takeOver[envTakeOver] = "true"
+	newReady, newDone := start(takeOver)
+	for _, id := range asked {
+		m, err := cy.c.NextSession(testContext(t))
+		if err != nil {
+			t.Fatalf("waiting for the answer to %d: %v", id, err)
+		}
+		if e, err := protocol.ParseError(m); err != nil || m.ReplyTo != id || e.Code != protocol.CodeInternal {
+			t.Fatalf("request %d got %s to %d: %v", id, m.Kind, m.ReplyTo, m.Body)
+		}
+	}
+	for _, p := range []*ticTacToePlayer{cy, dan} {
+		if closed := p.expect(lost, contract.ClientRoomClosed); closed["reason"] != contract.ReasonGameLost {
+			t.Fatalf("room closed %v", closed)
+		}
+	}
+	for _, p := range []*ticTacToePlayer{ada, bob, cy, dan} {
+		p.expectBye()
+	}
+	serving(newReady, newDone)
+	stopped("the core that handed over", oldDone)
+	for _, p := range []*ticTacToePlayer{ada, bob, cy, dan} {
+		p.resume()
+	}
+
+	*matches = append(*matches, finishMatch(t, room, ada, bob))
+	if got := processesOf(t, game); !slices.Equal(got, gamePIDs) {
+		t.Fatalf("game processes %v after the update, want %v", got, gamePIDs)
+	}
+	fresh := startMatch(t, secondGame, cy, dan)
+	play(t, fresh, cy, dan, 4, 0)
+	*matches = append(*matches, finishMatch(t, fresh, cy, dan))
+	if got := processesOf(t, hung.args...); len(got) != 1 || got[0] == hungPID {
+		t.Fatalf("second game processes %v, want one other than %d", got, hungPID)
+	}
+
+	stop()
+	stopped("the core that took over", newDone)
+	if got := append(processesOf(t, game), processesOf(t, hung.args...)...); len(got) != 0 {
+		t.Fatalf("game processes %v left running", got)
+	}
+}
+
+// TestStopDuringAFreeze stops a supervised server while a core update waits
+// for a game that hangs. The freeze ends early, both cores exit, and no
+// core or game process is left running, the hung one included.
+func TestStopDuringAFreeze(t *testing.T) {
+	pgURL := os.Getenv("MTSERVER_TEST_POSTGRES_URL")
+	redisURL := os.Getenv("MTSERVER_TEST_REDIS_URL")
+	if pgURL == "" || redisURL == "" {
+		t.Skip("MTSERVER_TEST_POSTGRES_URL and MTSERVER_TEST_REDIS_URL must both be set")
+	}
+	dir, err := os.MkdirTemp("", "gs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	server := buildServer(t, dir)
+	game := buildTicTacToe(t, dir)
+	hung := buildHungGame(t, dir, game)
+	p := startSupervisor(t, server, []string{game, strings.Join(hung.args, " ")},
+		envPostgresURL+"="+pgURL,
+		envRedisURL+"="+redisURL,
+		envStoreSocket+"="+filepath.Join(dir, "store.sock"),
+		envHandoverSocket+"="+filepath.Join(dir, "handover.sock"),
+		envGames+"=1:tictactoe:spawn:"+game+",3:"+secondName+":spawn:"+hung.command,
+	)
+	p.waitLog(t, `msg="mtserver started"`, 1)
+	tcp := testclient.TCP(startedLine.FindStringSubmatch(p.output(t))[1])
+	ada, bob := connectPlayer(t, tcp), connectPlayer(t, tcp)
+	cy, dan := connectPlayer(t, tcp), connectPlayer(t, tcp)
+	startMatch(t, spawnedGame, ada, bob)
+	startMatch(t, secondGame, cy, dan)
+	hung.hang(t)
+
+	if err := p.cmd.Process.Signal(syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	p.waitLog(t, "handing over to the next core", 1)
+	// The healthy game detaches at once, while the hung one keeps the
+	// freeze waiting.
+	p.waitLog(t, "game detached for a handover", 1)
+	start := time.Now()
+	if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-p.done:
+	case <-time.After(freezeBudget - 5*time.Second):
+		t.Fatalf("the supervisor still runs %v after SIGTERM\n%s", time.Since(start), p.output(t))
+	}
+	if p.err != nil {
+		t.Fatalf("supervisor: %v\n%s", p.err, p.output(t))
+	}
+	for _, args := range [][]string{{server}, {game}, hung.args} {
+		if got := processesOf(t, args...); len(got) != 0 {
+			t.Fatalf("%v left running as %v\n%s", args, got, p.output(t))
+		}
+	}
+	for _, pl := range []*ticTacToePlayer{ada, bob} {
+		pl.expectBye()
 	}
 }

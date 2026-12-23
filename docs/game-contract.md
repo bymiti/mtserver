@@ -132,9 +132,9 @@ room of this game that is open.
   must not start with `room.` or `user.`, which the core's own messages from a
   room use, such as `room.closed`; any other name is a `bad_request`. The Go
   SDK refuses such a name before it sends anything.
-- With `unreliable` true, a player whose client has bound UDP gets the
-  message in a datagram when it fits ([protocol.md](protocol.md#datagrams)),
-  and any other player gets it on its connection. Such a message may be
+- With `unreliable` true, a player whose client has bound UDP and confirmed
+  its address gets the message in a datagram when it fits
+  ([protocol.md](protocol.md#datagrams)), and any other player gets it on its connection. Such a message may be
   lost or arrive out of order, and a client too busy to take it at once
   drops it, so one slow client cannot hold up the room. It suits state that
   the next tick replaces. A client's one-way messages that come in
@@ -248,7 +248,9 @@ can reach whatever that user can, the core's files and memory included. Run a
 game you do not trust as a WASM module, which reaches only what the core gives
 it.
 
-- **spawn** starts `command` with `MTSERVER_GAME_SOCKET` set to
+- **spawn** starts `command`, the path of a program. It takes no arguments and
+  cannot contain a comma, so settings go through the environment. The process
+  runs with `MTSERVER_GAME_SOCKET` set to
   `game-<id>.sock` beside the store socket, `MTSERVER_STORE_SOCKET`,
   and `MTSERVER_GAME_NAME` set to `name`. The process also inherits the
   core's environment, which is how an operator configures a game, except for
@@ -274,6 +276,10 @@ connection drops, only that game's rooms close, with `game_lost`; the core
 then starts the process again (spawn) or reconnects (attach), waiting
 200 ms after the first failure and twice as long after each quick one, up to
 30 s. Until the game is back, `room.create` gets `internal`.
+
+A game can also give up one room and keep the rest: it sends `room.close` with
+reason `game_lost`. The Go SDK does this when a room handler panics, so only
+that room ends.
 
 A game can run several versions at once, each a process or module of its
 own, while a new version replaces an old one; [updates.md](updates.md)
@@ -301,6 +307,12 @@ over with it. When no core attaches within 60 s, or the next connection
 sends anything but `game.attach` after `game.describe`, the game drops
 the rooms it kept. A connection that closes without `game.detach` ends the
 game's rooms as before.
+
+The old core gives all games together 15 s for the first two steps. A room
+whose game does not answer `room.sync`, or another request about the room,
+within 10 s or before that time is up closes with `game_lost`. The old core
+stops a process it started that does not answer `game.detach`, and the new
+core starts it afresh ([updates.md](updates.md#games-that-hang)).
 
 WASM rooms live inside the core: a core update closes them, telling the
 game, with reason `shutdown`.

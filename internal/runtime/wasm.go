@@ -211,7 +211,7 @@ func (in *instance) call(ctx context.Context, target protocol.Target, name strin
 
 // notify implements link. It waits for the module to handle the message.
 func (in *instance) notify(target protocol.Target, name string, body any) error {
-	ctx, cancel := context.WithTimeout(context.Background(), in.g.rt.cfg.CallTimeout)
+	ctx, cancel := context.WithTimeout(in.g.callCtx, in.g.rt.cfg.CallTimeout)
 	defer cancel()
 	_, err := in.event(ctx, protocol.Message{Kind: protocol.KindMessage, Target: target, Name: name, Body: body})
 	return err

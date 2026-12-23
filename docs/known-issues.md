@@ -10,6 +10,10 @@ Limits of mtserver as it is built today.
 - **WASM rooms end on a core update.** They live inside the core, so a core
   update closes them with reason `shutdown`. Rooms that must outlive core
   updates should run in a game process.
+- **A very full game loses its rooms on a core update.** One game version
+  passes on at most about 65,000 rooms, because one message to the game
+  process lists them all. `MTSERVER_MAX_ROOMS` keeps a server far below that
+  unless it is raised or turned off.
 - **Rooms do not move between versions.** A running room stays on the game
   version it started on until it ends; there is no state migration yet.
 - **Presence is not filled.** The store can map each online player to its

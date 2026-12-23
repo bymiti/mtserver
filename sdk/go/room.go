@@ -79,8 +79,9 @@ func (r *Room) Broadcast(name string, body any, except ...string) error {
 // datagram when the player's client has bound one. Such a message may be
 // lost or arrive out of order, and the server drops it rather than wait
 // for a busy client, so it suits state that the next tick replaces. A
-// client without a binding, or a message too large for a datagram, gets
-// it over its connection.
+// client without a binding or a confirmed UDP address gets it over its
+// connection, and so does any client when the message is too large for a
+// datagram.
 func (r *Room) SendUnreliable(player, name string, body any) error {
 	if err := checkName(name); err != nil {
 		return err

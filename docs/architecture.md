@@ -120,7 +120,7 @@ it wants ticks.
 | Rooms | Many rooms per process | One instance per room |
 | Language | Any | Any language that compiles to a WASI preview 1 reactor module (Go, TinyGo, Rust, ...) |
 | Best for | Heavy games, languages without WASM support, native libraries | Small games, fast start, strong sandboxing |
-| Crash effect | Only that game's rooms; the core starts or reaches the game again | Only that room |
+| Crash effect | Only that game's rooms; the core starts or reaches the game again. With the Go SDK, a panic in a room handler ends only its room | Only that room |
 
 A game process the core started outlives a crash of the core. The core
 started next finds any such process still listening on the socket of a

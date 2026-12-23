@@ -14,9 +14,10 @@
 // A session can bind UDP with the request udp.bind on its connection. Its
 // one-way messages then may come in datagrams, each authenticated with the
 // binding's key and taken once by its sequence number, and messages for
-// it marked unreliable go out in datagrams. Datagrams stay out of the
-// session's numbering and replay, and the binding lives as long as the
-// session on this server.
+// it marked unreliable go out in datagrams once the client has confirmed
+// its address by answering a challenge. Datagrams stay out of the session's
+// numbering and replay, and the binding lives as long as the session on
+// this server.
 //
 // Sessions reach rooms and games through the router, and rooms reach a
 // session through its bus address, bus.Session(id).

@@ -528,7 +528,8 @@ connection as dropped; the session stays resumable for `resume_window_ms`.
 
 ### Limits on a client
 
-The numbers here are the server's defaults.
+The numbers here are the server's defaults. The operator can change most of
+them ([getting-started.md](getting-started.md#limits)).
 
 - **Unacknowledged messages.** The server keeps every session message until
   the client acknowledges it, up to 4096 messages and 4 MiB of payload. A

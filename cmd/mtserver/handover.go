@@ -45,13 +45,12 @@ const handoverFormat byte = 3
 // freeze begins, so in the worst case it then waits for:
 //
 //	15 s  freezeBudget, used up by a game that hangs
-//	10 s  the slowest end of a freeze out of time: a last second for the
-//	      detach and one more before the process is killed, 5 s for a write
-//	      to a full socket or a version that was still starting, or 10 s
-//	      for a one-way event a WASM room is still handling
+//	 5 s  the slowest end of a freeze out of time: a last second for the
+//	      detach and one more before the process is killed, or 5 s for a
+//	      write to a full socket or a version that was still starting
 //	10 s  the gateway's shutdown, when a client does not read its bye
 //
-// That is 35 s. The other 25 s are for sending the handover, building the
+// That is 30 s. The other 30 s are for sending the handover, building the
 // next core and attaching, which take well under a second unless something
 // else is wrong. The next core adopts its games side by side, so none waits
 // for one that does not answer.
@@ -59,7 +58,7 @@ const (
 	// freezeBudget bounds how long games may keep a freeze waiting.
 	freezeBudget = 15 * time.Second
 	// freezeWait is how long the next core waits for the old one to freeze
-	// and send the first bytes: the 35 s above, and what holding the
+	// and send the first bytes: the 30 s above, and what holding the
 	// gateway and saving the sessions add. A core that dies meanwhile
 	// closes the socket, which ends the wait at once.
 	freezeWait = 90 * time.Second

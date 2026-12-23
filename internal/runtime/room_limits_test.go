@@ -240,7 +240,7 @@ func TestRoomLimits(t *testing.T) {
 		old := startRuntime(t, spec)
 		ada := old.player(t, "ada")
 		ids := []uint64{ada.createRoom(1, nil), ada.createRoom(1, nil), ada.createRoom(1, nil)}
-		h := old.rt.Freeze()
+		h := old.rt.Freeze(t.Context())
 		old.stop()
 
 		// The new core allows fewer rooms than it takes over.

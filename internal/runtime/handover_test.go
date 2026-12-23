@@ -278,7 +278,7 @@ func TestHandoverCarries(t *testing.T) {
 	)
 	dir := socketDir(t)
 	spec := spawnSpec(dir, 1, "probe", time.Hour) // no tick comes while the test runs
-	old := startRuntime(t, spec)
+	old := startRuntimeWith(t, func(c *Config) { c.MaxRooms, c.MaxRoomsPerSession = -1, -1 }, spec)
 	vars := fullVars()
 
 	players := make([]*player, sessions)
@@ -516,6 +516,35 @@ func TestFreezeKeepsTheOtherRooms(t *testing.T) {
 	next.run(t)
 	if got := wantReply(t, ada.request(good, "pid", nil)); got != pid {
 		t.Fatalf("the room runs in process %v, want %v", got, pid)
+	}
+}
+
+// TestFreezeEndsAWASMEvent freezes a runtime while a WASM room spins on a
+// one-way message, which nobody waits for an answer to. The freeze running
+// out of time stops the room, long before the call timeout would.
+func TestFreezeEndsAWASMEvent(t *testing.T) {
+	old := startRuntimeWith(t, func(c *Config) { c.CallTimeout = time.Minute }, wasmSpec(probeWASM(t), 1, "probe", 0))
+	ada := old.player(t, "ada")
+	id := ada.createRoom(1, nil)
+	g := old.rt.games[0]
+	g.mu.Lock()
+	r := g.rooms[id]
+	g.mu.Unlock()
+	ada.tell(bus.Room(id), "spin", nil)
+	eventually(t, "the room to take the message", func() bool { return len(r.sub.C()) == 0 })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	h := old.rt.Freeze(ctx)
+	if took := time.Since(start); took > 10*time.Second {
+		t.Fatalf("Freeze took %v", took)
+	}
+	if n := len(h.games[0].rooms); n != 0 {
+		t.Fatalf("%d rooms handed over, want none", n)
+	}
+	if closed := ada.expect(contract.ClientRoomClosed); !reflect.DeepEqual(closed.Body, map[string]any{"reason": contract.ReasonGameLost}) {
+		t.Fatalf("room closed: %v", closed.Body)
 	}
 }
 

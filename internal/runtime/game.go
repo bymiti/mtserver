@@ -37,9 +37,9 @@ type game struct {
 	// reclaimed closes once run has stopped the game processes earlier
 	// cores left running for versions this runtime does not run.
 	reclaimed chan struct{}
-	// callCtx bounds the calls to the game about its rooms. cancelCalls
-	// ends it, and with it the calls under way, once a freeze runs out of
-	// time.
+	// callCtx bounds the calls to the game about its rooms, and the events
+	// its WASM rooms handle. cancelCalls ends it, and with it the calls
+	// under way, once a freeze runs out of time.
 	callCtx     context.Context
 	cancelCalls context.CancelFunc
 

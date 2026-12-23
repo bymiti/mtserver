@@ -39,7 +39,7 @@ token. Requests and answers are JSON.
 | Request | Body | Answer |
 |---|---|---|
 | `GET /games` | | 200, `{games: [{id, name, versions}]}` |
-| `POST /games/{id}/versions` | exactly one of `spawn` (a command), `attach` (a socket path), `wasm` (a module path) | 201, the new version |
+| `POST /games/{id}/versions` | exactly one of `spawn` (the path of a program, which gets no arguments), `attach` (a socket path), `wasm` (a module path) | 201, the new version |
 | `DELETE /games/{id}/versions/{n}` | | 204, once its rooms have closed and it has stopped |
 
 A version is `{number, game_version, state_version, location, current,

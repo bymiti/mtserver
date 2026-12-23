@@ -315,6 +315,26 @@ func TestWASMBadModule(t *testing.T) {
 	e.stop()
 }
 
+// TestWASMModuleOfAnotherSDK loads a module that lacks the event export,
+// as one built for other names does: the error says what is missing and to
+// rebuild it.
+func TestWASMModuleOfAnotherSDK(t *testing.T) {
+	module := []byte("\x00asm\x01\x00\x00\x00" + // version 1
+		"\x01\x04\x01\x60\x00\x00" + // type 0: () -> ()
+		"\x03\x02\x01\x00" + // function 0 has type 0
+		"\x07\x0f\x01\x0b_initialize\x00\x00" + // export function 0
+		"\x0a\x04\x01\x02\x00\x0b") // its empty body
+	path := filepath.Join(socketDir(t), "old.wasm")
+	if err := os.WriteFile(path, module, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logs := &lockedBuffer{}
+	startRuntimeWith(t, func(c *Config) { c.Logger = slog.New(slog.NewTextHandler(logs, nil)) },
+		Spec{ID: 1, Name: "old", WASM: path})
+	const want = "the module does not export mtserver_event(i32); rebuild it with the current SDK"
+	eventually(t, "the load to fail", func() bool { return strings.Contains(logs.String(), want) })
+}
+
 // TestNewRejectsBadWASMSpecs checks the specs of WASM games.
 func TestNewRejectsBadWASMSpecs(t *testing.T) {
 	e := startRuntime(t)

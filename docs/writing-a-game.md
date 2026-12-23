@@ -76,8 +76,8 @@ speaks the contract directly:
    `MTSERVER_STORE_SOCKET` ([architecture.md](architecture.md#store-api)).
    Survive core updates by handling `room.sync`, `game.detach` and
    `game.attach` ([game-contract.md](game-contract.md#core-updates)).
-3. **As a WASM module:** export `_initialize` and `gopher_event`, and
-   import `recv`, `send` and `store` from module `gopher`
+3. **As a WASM module:** export `_initialize` and `mtserver_event`, and
+   import `recv`, `send` and `store` from module `mtserver`
    ([game-contract.md](game-contract.md#wasm-modules)). One instance runs
    per room.
 

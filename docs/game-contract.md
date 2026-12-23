@@ -157,8 +157,8 @@ per room, from `room.created` until the room closes. The Go SDK builds one
 with `GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared`.
 
 The module exports `_initialize()`, which the core calls once when an
-instance starts, and `gopher_event(size i32)`, which handles one event, or
-the describe request, of `size` bytes. It imports from module `gopher`:
+instance starts, and `mtserver_event(size i32)`, which handles one event, or
+the describe request, of `size` bytes. It imports from module `mtserver`:
 
 | Import | Signature | |
 |---|---|---|
@@ -170,7 +170,7 @@ the describe request, of `size` bytes. It imports from module `gopher`:
   the same frame limit, each side numbering what it sends from 1.
 - During an event the module reads it with `recv`, makes host and store
   calls, which are answered at once, and answers a request by sending its
-  reply or error before `gopher_event` returns. Host and store calls work
+  reply or error before `mtserver_event` returns. Host and store calls work
   only during an event.
 - A store request that names a game must name this one: a WASM game reaches
   only its own namespace. Player records, shared by every game, and match

@@ -17,17 +17,17 @@ import (
 
 // The WASM interface between the core and a game module. The module is a
 // WASI preview 1 reactor: the core runs its _initialize export once per
-// instance, then hands it events through gopher_event. Messages both ways
+// instance, then hands it events through mtserver_event. Messages both ways
 // are the game contract's protocol messages in the binary encoding, as on
 // a game socket.
 const (
 	// wasmHostModule is the module name of the core's imports.
-	wasmHostModule = "gopher"
+	wasmHostModule = "mtserver"
 	// wasmInit starts an instance.
 	wasmInit = "_initialize"
 	// wasmEvent handles one event: (size i32), the event's encoded size.
 	// The module reads the event with recv.
-	wasmEvent = "gopher_event"
+	wasmEvent = "mtserver_event"
 )
 
 // wasmMaxPages caps the memory of one instance: 4096 pages of 64 KiB,

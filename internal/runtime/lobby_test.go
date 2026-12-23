@@ -3,6 +3,7 @@ package runtime
 import (
 	"math"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -385,4 +386,31 @@ func TestReservedMessageNames(t *testing.T) {
 		}
 		ada.quiet(50 * time.Millisecond)
 	})
+}
+
+// TestFilterLimits sends filter maps past the limits of a variable set. Each
+// is refused, since comparing it with every room would keep the game's
+// address busy for everyone else.
+func TestFilterLimits(t *testing.T) {
+	e := startRuntime(t, spawnSpec(socketDir(t), 1, "probe", 0))
+	ada := e.player(t, "ada")
+	names := func(n int) map[string]any {
+		m := make(map[string]any, n)
+		for i := range n {
+			m["v"+strconv.Itoa(i)] = nil
+		}
+		return m
+	}
+	for _, name := range []string{contract.ClientListRooms, contract.ClientQuickJoin} {
+		for what, filters := range map[string]any{
+			"too many names": names(MaxVars + 1),
+			"too large":      map[string]any{"v": strings.Repeat("x", MaxVarsBytes)},
+			"a long name":    map[string]any{strings.Repeat("x", MaxVarsBytes): nil},
+		} {
+			t.Run(name+" "+what, func(t *testing.T) {
+				wantError(t, ada.request(bus.Game(1), name, map[string]any{"filters": filters}), protocol.CodeBadRequest)
+			})
+		}
+	}
+	wantReply(t, ada.request(bus.Game(1), contract.ClientListRooms, map[string]any{"filters": names(MaxVars)}))
 }

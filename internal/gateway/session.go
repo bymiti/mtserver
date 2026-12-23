@@ -3,6 +3,7 @@ package gateway
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -16,6 +17,9 @@ var (
 	errSessionEnded = errors.New("gateway: session ended")
 	// errReplaced reports a connection that a resume replaced.
 	errReplaced = errors.New("gateway: connection replaced by a resume")
+	// errNoSpace reports a message that may be dropped and does not fit in
+	// what is left of a session's replay buffer.
+	errNoSpace = errors.New("gateway: no space left for a message that may be dropped")
 )
 
 // tooLargeError reports a session message larger than the client accepts.
@@ -75,20 +79,27 @@ type session struct {
 // once late, so it is never kept for a client that is away or behind. One
 // that another client sent is dropped while the session holds more than
 // half of what it may, so no client can fill another's replay buffer and
-// end its session.
+// end its session. For the same reason either is dropped when it alone is
+// larger than the space left.
 func (s *session) pump() {
 	defer close(s.pumpDone)
 	for e := range s.sub.C() {
 		if e.Unreliable && (s.sendUnreliable(e.Message) || s.behind()) {
 			continue
 		}
-		if isRelay(e.Message) && s.overHalf() {
+		relay := isRelay(e.Message)
+		if relay && s.overHalf() {
 			s.srv.cfg.Logger.Debug("dropping a message from another client: the session is behind",
 				"session", s.id, "from", e.From, "name", e.Message.Name)
 			continue
 		}
-		err := s.send(e.Message)
+		err := s.keep(e.Message, relay || e.Unreliable)
 		if err == nil || errors.Is(err, errSessionEnded) {
+			continue
+		}
+		if errors.Is(err, errNoSpace) {
+			s.srv.cfg.Logger.Debug("dropping a message that does not fit in the replay buffer",
+				"session", s.id, "from", e.From, "name", e.Message.Name)
 			continue
 		}
 		s.srv.cfg.Logger.Warn("dropping a message for a client",
@@ -104,8 +115,13 @@ func (s *session) pump() {
 }
 
 // send numbers m as the next session message, keeps it for replay and
-// wakes the attached connection's writer.
-func (s *session) send(m protocol.Message) error {
+// wakes the attached connection's writer. A session with no space left for
+// m ends.
+func (s *session) send(m protocol.Message) error { return s.keep(m, false) }
+
+// keep is send, except that a droppable m that finds no space left fails
+// with errNoSpace and the session goes on.
+func (s *session) keep(m protocol.Message, droppable bool) error {
 	s.mu.Lock()
 	if s.ended {
 		s.mu.Unlock()
@@ -123,6 +139,9 @@ func (s *session) send(m protocol.Message) error {
 	}
 	if len(s.unacked) >= s.srv.cfg.ReplayLimit || s.heldBytes+len(payload) > s.srv.cfg.ReplayBytes {
 		s.mu.Unlock()
+		if droppable {
+			return errNoSpace
+		}
 		s.srv.cfg.Logger.Warn("session ends: replay buffer full", "session", s.id)
 		s.end("overflow")
 		return errSessionEnded
@@ -169,15 +188,16 @@ func (s *session) sendError(replyTo uint64, target protocol.Target, e protocol.E
 // arrive in order, one higher each time. It fails with errReplaced when c
 // is no longer the session's connection, so a replaced connection cannot
 // move the count a resume already reported, and with errSessionEnded once
-// shutdown has saved the session, so the count stays the saved one.
+// the session has ended or shutdown has saved it, so the count stays the
+// saved one.
 func (s *session) received(c *conn, id uint64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.conn != c {
-		return errReplaced
-	}
 	if s.ended {
 		return errSessionEnded
+	}
+	if s.conn != c {
+		return errReplaced
 	}
 	if id != s.lastRecv+1 {
 		return fmt.Errorf("message ID %d, want %d", id, s.lastRecv+1)
@@ -232,7 +252,9 @@ func (s *session) ackLocked(lastReceived uint64) error {
 	}
 	s.holdLocked(-size)
 	if n > 0 {
-		s.unacked = append(s.unacked[:0], s.unacked[n:]...)
+		// Delete also clears the space it frees, so the payloads do not stay
+		// in memory once they no longer count.
+		s.unacked = slices.Delete(s.unacked, 0, n)
 	}
 	return nil
 }

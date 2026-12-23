@@ -328,9 +328,10 @@ func (c *conn) handle(sess *session, m protocol.Message) (done bool, f *fatal) {
 			return true, nil
 		}
 		if errors.Is(err, errSessionEnded) {
-			// Shutdown saved the session before this message, so it is
-			// neither counted nor routed; the client resends it after
-			// resuming. The connection stays open for the bye.
+			// The session ended, or shutdown saved it, before this message,
+			// so it is neither counted nor routed; after a shutdown the
+			// client resends it when it resumes. The connection stays open
+			// for the bye.
 			return false, nil
 		}
 		if err != nil {

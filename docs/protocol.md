@@ -498,7 +498,8 @@ The numbers here are the server's defaults.
 - **Dropped messages.** A client that falls behind loses some one-way
   messages for good. Messages that other clients caused (`user.message`,
   `room.message`, `room.vars.changed` and `user.vars.changed`) are dropped
-  while the session holds more than half of either limit. Messages that a room
+  while the session holds more than half of either limit, or when one does not
+  fit in what is left. Messages that a room
   sends unreliably are dropped as [real-time.md](real-time.md#udp) says.
   Dropped messages take no `id`, so the client sees no gap.
 - **Pace.** A connection may carry 100 frames a second from the client, with

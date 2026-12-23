@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/coder/websocket"
 
@@ -129,6 +131,28 @@ func TestRelayFloodLeavesSessionLive(t *testing.T) {
 			t.Fatalf("reply after the flood: %+v", reply)
 		}
 	})
+}
+
+// TestLargeDroppableMessageLeavesSessionLive sends a session that holds
+// less than half of its limit one message that does not fit in the rest.
+// A message from another client and an unreliable one are dropped.
+func TestLargeDroppableMessageLeavesSessionLive(t *testing.T) {
+	e := newEnv(t, func(c *Config) { c.ReplayBytes = 20_000 })
+	conn, session := rawSession(t, testclient.TCP(e.tcp))
+	e.pushFromRoom(t, session, "data", make([]byte, 8_000))
+	e.pushFromRoom(t, session, contract.ClientUserMessage, make([]byte, 15_000))
+	e.pushState(t, session, "state", make([]byte, 15_000))
+	e.pushFromRoom(t, session, "after", nil)
+	var names []string
+	for len(names) < 2 {
+		m := readRaw(t, conn)
+		if !m.Kind.Control() {
+			names = append(names, m.Name)
+		}
+	}
+	if names[0] != "data" || names[1] != "after" {
+		t.Fatalf("got %q, want data and after", names)
+	}
 }
 
 // TestUnreadStateIsDropped sends unreliable messages to sessions without a
@@ -345,6 +369,27 @@ func TestReplayMemoryEndsLargestDetachedFirst(t *testing.T) {
 	}
 }
 
+// TestMessageBeforeOverflowBye has a client send a message after the server
+// has marked its session as ended and before the bye is on its way. The
+// connection stays open for the bye, so the client learns why it ends.
+func TestMessageBeforeOverflowBye(t *testing.T) {
+	e := newEnv(t, nil)
+	conn, session := rawSession(t, testclient.TCP(e.tcp))
+	ss := e.srv.lookupSession(session)
+	c, ok := ss.markEnded(nil)
+	if !ok {
+		t.Fatal("the session had ended already")
+	}
+	sendRaw(t, conn, protocol.Message{Kind: protocol.KindMessage, ID: 1, Target: roomTarget, Name: "move"})
+	sendRaw(t, conn, protocol.Heartbeat{}.Ping())
+	select {
+	case <-c.ctx.Done():
+	case <-time.After(200 * time.Millisecond): // the server reads both
+	}
+	ss.finishEnd(c, "overflow")
+	readOverflow(t, conn)
+}
+
 // TestReplayMemoryAccounting checks that the shared total follows what
 // sessions hold through acknowledgement, restore, resume and end.
 func TestReplayMemoryAccounting(t *testing.T) {
@@ -383,6 +428,46 @@ func TestReplayMemoryAccounting(t *testing.T) {
 	}
 	eventually(t, "the ended session's bytes to be given back", func() bool {
 		return next.srv.replayHeld.Load() == 0
+	})
+}
+
+// TestAcknowledgedMessagesAreFreed checks that a session lets go of the
+// memory of what its client has acknowledged, which no longer counts
+// towards what the server may hold.
+func TestAcknowledgedMessagesAreFreed(t *testing.T) {
+	e := newEnv(t, nil)
+	c := connect(t, testclient.TCP(e.tcp))
+	ctx := testContext(t)
+	const n = 4
+	for range n {
+		e.pushFromRoom(t, c.Session(), "data", make([]byte, 5000))
+	}
+	for range n {
+		if _, err := c.NextSession(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ss := e.srv.lookupSession(c.Session())
+	var payloads []weak.Pointer[byte]
+	ss.mu.Lock()
+	for _, m := range ss.unacked {
+		payloads = append(payloads, weak.Make(&m.payload[0]))
+	}
+	ss.mu.Unlock()
+	if len(payloads) != n {
+		t.Fatalf("%d messages held, want %d", len(payloads), n)
+	}
+	if err := c.Ping(ctx); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the acknowledged payloads to be freed", func() bool {
+		runtime.GC()
+		for _, p := range payloads {
+			if p.Value() != nil {
+				return false
+			}
+		}
+		return true
 	})
 }
 

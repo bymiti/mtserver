@@ -53,7 +53,8 @@ decompression.
 
 | Limit | Bytes | Meaning |
 |---|---|---|
-| default | 1 MiB (1 048 576) | Used until the handshake settles a limit |
+| first message | 8 KiB (8 192) | The largest hello or resume a server accepts |
+| default | 1 MiB (1 048 576) | Used for everything else until the handshake settles a limit |
 | minimum | 4 KiB (4 096) | Every peer accepts frames at least this large |
 | maximum | 16 MiB (16 777 216) | No peer may announce a larger limit |
 
@@ -65,7 +66,9 @@ allocates the payload, grows its buffer only as payload bytes arrive, and stops
 inflating a compressed payload once it passes the limit.
 
 A sender compresses only when that makes the payload smaller. A compressed
-payload must be one complete DEFLATE stream with nothing after it.
+payload must be one complete DEFLATE stream with nothing after it. Servers of
+version 1 send uncompressed frames only, so a client need not be able to
+inflate.
 
 ### Transports
 
@@ -73,6 +76,10 @@ payload must be one complete DEFLATE stream with nothing after it.
 |---|---|
 | TCP, Unix socket | Frames follow each other on the stream. |
 | WebSocket | Each binary WebSocket message holds exactly one frame, header included. Text messages are invalid. |
+
+A receiver of a frame that is too large sends the error `frame_too_large`.
+Over WebSocket the server cannot: it closes with status 1009 instead, as
+[Connecting over WebSocket](#connecting-over-websocket) explains.
 
 The header is kept on message-based transports so every transport uses the
 same flags and limits.
@@ -82,6 +89,40 @@ order. Message IDs, acknowledgements and replay rely on that: acknowledging
 the highest `id` received acknowledges every lower one. UDP carries no
 session of its own; it carries [datagrams](#datagrams) beside a session's
 connection.
+
+### Connecting over WebSocket
+
+- **Path.** Every path on the WebSocket port is the endpoint, so
+  `ws://<host>:<port>/` will do. A plain `GET /healthz`, without an upgrade,
+  is a health check: it answers 200 while the server takes clients and 503
+  while it shuts down or hands over to its successor.
+- **Subprotocol.** There is none. A client that offers one gets no
+  subprotocol back, which browsers and some libraries treat as a failure.
+- **Origin.** A browser names the origin of the page that connects. The
+  server refuses the upgrade with status 403 unless the origin's host and
+  port are the ones the request was sent to, or match a pattern in
+  `MTSERVER_WS_ORIGINS`. The port is part of the match, so a page from a local
+  development server needs `localhost:*`, and `localhost` alone does not
+  match `localhost:5173`; `127.0.0.1` is a different host again. The server
+  logs a warning with a refused origin. Clients that are not browsers
+  usually send no origin and are not checked.
+- **TLS.** The server speaks plain `ws://`. A page served over `https://` can
+  only open `wss://`, so put a reverse proxy that ends TLS in front of the
+  server. It must pass the `Host` header on, or the page's origin has to be
+  listed.
+- **A full server** answers the upgrade with status 503. Over TCP it closes
+  the connection at once.
+- **How connections close.** The server says why in its last message, a bye or
+  an error with `id` 0, and then drops the connection without a WebSocket
+  closing handshake. A client therefore sees close code 1006, whatever the
+  reason, and goes by that last message, or resumes when there was none.
+- **Close code 1009** is the one exception. It means `frame_too_large`: the
+  client sent a message over the server's `max_frame`, and gets no error
+  message. The server did not count that message. A client that resumes must
+  not send it again, or the connection closes the same way each time; as
+  message IDs may not skip a number, another message has to take its `id`, or
+  the client starts a new session. It is better to check the size before
+  sending.
 
 ### Example
 
@@ -169,7 +210,11 @@ the server its address and shows that datagrams get through.
   ([game-contract.md](game-contract.md#host-calls)). Such a message goes in
   a datagram when the session has a binding whose address the server knows
   and the message fits; otherwise it goes on the connection like any other.
-  A session too busy to take it drops it.
+  A session too busy to take it drops it, and so does one whose client is
+  away or far behind ([real-time.md](real-time.md#udp)).
+- **Rate.** Datagrams count against an allowance of their own, as large as
+  the connection's ([Limits on a client](#limits-on-a-client)). Those past it
+  are dropped.
 
 ## Values
 
@@ -274,6 +319,9 @@ and `name` are all zero or empty. Kinds 5 to 8 are **session** messages.
 - A **message** is one-way and gets no answer.
 - An **error** answers a request when `reply_to` is set; it is then a session
   message and has an `id`.
+- Messages from a room may arrive before the reply to the request that
+  created or joined it, so a client must be ready for them from the moment it
+  sends that request.
 - An error with an `id` and `reply_to` 0 is an **unsolicited session error**:
   it reports a failure that answers no request, such as a room failing to
   handle a one-way message. It is numbered, acknowledged and replayed on
@@ -281,9 +329,9 @@ and `name` are all zero or empty. Kinds 5 to 8 are **session** messages.
 - A request or one-way message whose room, game or server already has the
   core's room buffer (256) of client messages waiting is not refused at
   once: the server reads nothing more from the connection until it can
-  pass the message on. When it still cannot after the gateway's write
-  timeout (10 s), the message is dropped and the client gets `internal`,
-  answering the request, or as an unsolicited error for a one-way message.
+  pass the message on. When it still cannot after 1 second, the message is
+  dropped and the client gets `rate_limited`, answering the request, or as an
+  unsolicited error for a one-way message. The message counts as received.
   A datagram's message is dropped instead ([Delivery](#delivery)).
 - A session message larger than the client's `max_frame` is not sent. The
   client gets an `internal` error with `details` set to `{"size": its size}`
@@ -324,8 +372,11 @@ required key, or a key with the wrong type, makes the message invalid.
 
 The first message on a new connection is the client's **hello** or
 **resume**. The server answers with **welcome**, **resumed** or an error, and
-only then may session messages flow. Until then both sides use the default
-frame limit.
+only then may session messages flow. The first message is at most 8 KiB, even
+though the server's `max_frame` is usually larger, and the answer at most the
+default frame limit. A server that already holds as many sessions as it may
+answers a hello with `rate_limited` and `id` 0 and closes the connection; the
+client can try again later. A resume is not refused for this reason.
 
 **hello** (client)
 
@@ -420,12 +471,43 @@ Rules:
 | `last_received` | uint | yes | The sender's last received session message `id` |
 
 The client sends a ping at least every `heartbeat_ms`; either side may ping at
-any time, and the receiver answers with a pong. A receiver whose pongs are
+any time, and the receiver must answer with a pong. The server pings when a
+client leaves much unacknowledged, and a client that does not answer risks its
+session ([Limits on a client](#limits-on-a-client)). A receiver whose pongs are
 still waiting to be written may answer several pings with one pong, carrying
 the latest `last_received`. Each heartbeat acknowledges
 session messages, so the peer can drop them from its replay buffer. A side
 that hears nothing from its peer for several heartbeat intervals treats the
 connection as dropped; the session stays resumable for `resume_window_ms`.
+
+### Limits on a client
+
+The numbers here are the server's defaults.
+
+- **Unacknowledged messages.** The server keeps every session message until
+  the client acknowledges it, up to 4096 messages and 4 MiB of payload. A
+  session that goes past either limit ends: a connected client gets a bye with
+  reason `overflow`, and one that is away gets `resume_rejected` when it
+  resumes. The server also ends sessions, those that hold the most first and
+  disconnected ones before connected ones, when all sessions together hold
+  over 512 MiB.
+- **Server pings.** Once 128 messages or 32 KiB are unacknowledged, the server
+  sends a ping, and no other until the client has sent a ping or pong. A client
+  that reads what it gets and answers pings stays far from the limits. It may
+  also ping early on its own.
+- **Dropped messages.** A client that falls behind loses some one-way
+  messages for good. Messages that other clients caused (`user.message`,
+  `room.message`, `room.vars.changed` and `user.vars.changed`) are dropped
+  while the session holds more than half of either limit, or when one does not
+  fit in what is left. Messages that a room
+  sends unreliably are dropped as [real-time.md](real-time.md#udp) says.
+  Dropped messages take no `id`, so the client sees no gap.
+- **Pace.** A connection may carry 100 frames a second from the client, with
+  bursts of 200, and 256 KiB a second, with bursts of 1 MiB. Every frame after
+  the handshake counts, pings included, by its payload size after
+  decompression. The server refuses nothing past that: it reads the
+  connection more slowly, so no message is lost, but all of them, pings
+  included, arrive later.
 
 ### Bye
 
@@ -433,8 +515,15 @@ connection as dropped; the session stays resumable for `resume_window_ms`.
 
 | Key | Type | Required | Meaning |
 |---|---|---|---|
-| `reason` | string | no | Short machine-readable reason, such as `shutdown`, at most 255 bytes |
+| `reason` | string | no | Short machine-readable reason, at most 255 bytes |
 | `resume` | bool | no | When true, the client should reconnect and resume, as during a server update or restart. When false or missing, the session has ended and its token no longer works. |
+
+The server sends these reasons, and a client must accept others:
+
+| Reason | `resume` | Meaning |
+|---|---|---|
+| `shutdown` | true | The server is stopping, or another takes over from it |
+| `overflow` | false | Too much was left unacknowledged ([Limits on a client](#limits-on-a-client)) |
 
 ### Errors
 
@@ -455,7 +544,7 @@ connection as dropped; the session stays resumable for `resume_window_ms`.
 | `resume_rejected` | yes | The session cannot be resumed; start a new one |
 | `not_found` | no | Unknown target or name |
 | `forbidden` | no | Not allowed for this session |
-| `rate_limited` | no | Too many messages; try again later |
+| `rate_limited` | only with `id` 0 | Too many messages, a busy room or a full server; try again later. With `id` 0 it ends a handshake |
 | `bad_request` | no | The request body is wrong |
 | `internal` | no | The server failed |
 

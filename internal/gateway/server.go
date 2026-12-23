@@ -6,16 +6,19 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net"
 	"net/http"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
 
 	"github.com/bymiti/mtserver/internal/bus"
+	"github.com/bymiti/mtserver/internal/netaccept"
 	"github.com/bymiti/mtserver/internal/protocol"
 	"github.com/bymiti/mtserver/internal/router"
 	"github.com/bymiti/mtserver/internal/transport"
@@ -30,13 +33,25 @@ type Server struct {
 	// udp is the datagram socket Serve reads, or nil without one.
 	udp *net.UDPConn
 
+	// done is closed once shutdown begins.
+	done chan struct{}
+
 	mu       sync.Mutex
 	closing  bool
+	slots    int // connections taken by takeSlot
 	conns    map[*conn]struct{}
 	sessions map[string]*session
 	bindings map[uint64]*udpBinding // by binding ID
 	wg       sync.WaitGroup         // every goroutine the server starts
 	connWG   sync.WaitGroup         // connections still being served
+
+	// replayHeld is the payload bytes every live session holds for replay.
+	replayHeld atomic.Int64
+	// trimMu is held by the one goroutine that ends sessions to bring
+	// replayHeld down.
+	trimMu sync.Mutex
+
+	originWarn logLimit // for refused WebSocket origins
 
 	// restoreMu serializes restoring saved sessions, so two resumes of one
 	// session cannot both build it.
@@ -60,6 +75,7 @@ func New(cfg Config) (*Server, error) {
 	return &Server{
 		cfg:      cfg,
 		router:   router.New(cfg.Bus),
+		done:     make(chan struct{}),
 		conns:    make(map[*conn]struct{}),
 		sessions: make(map[string]*session),
 		bindings: make(map[uint64]*udpBinding),
@@ -106,11 +122,17 @@ func (s *Server) Serve(ctx context.Context, l Listeners) error {
 	}
 	if ws != nil {
 		httpSrv = &http.Server{
-			Handler:           http.HandlerFunc(s.serveWebSocket),
-			ReadHeaderTimeout: s.cfg.HandshakeTimeout,
+			Handler: http.HandlerFunc(s.serveHTTP),
+			// These bound every plain HTTP connection: one that is slow to
+			// send its request or its body, one left idle and one that does
+			// not read its answer. An upgraded connection leaves them behind.
+			ReadTimeout:    s.cfg.HandshakeTimeout,
+			WriteTimeout:   s.cfg.WriteTimeout,
+			MaxHeaderBytes: maxHeaderBytes,
+			ErrorLog:       slog.NewLogLogger(s.cfg.Logger.Handler(), slog.LevelWarn),
 		}
 		s.goTracked(func() {
-			if err := httpSrv.Serve(ws); !errors.Is(err, http.ErrServerClosed) {
+			if err := httpSrv.Serve(newLimitListener(ws, s.cfg.MaxConns)); !errors.Is(err, http.ErrServerClosed) {
 				errc <- fmt.Errorf("gateway: websocket listener: %w", err)
 				return
 			}
@@ -130,27 +152,57 @@ func (s *Server) Serve(ctx context.Context, l Listeners) error {
 // acceptTCP serves TCP connections until the listener closes. It returns
 // nil once shutdown closed the listener.
 func (s *Server) acceptTCP(ln net.Listener) error {
-	for {
-		c, err := ln.Accept()
-		if err != nil {
-			if s.isClosing() {
-				return nil
-			}
-			var ne net.Error
-			if errors.As(err, &ne) && ne.Timeout() {
-				time.Sleep(50 * time.Millisecond)
-				continue
-			}
-			return fmt.Errorf("gateway: tcp listener: %w", err)
+	err := netaccept.Loop(s.done, ln, s.cfg.Logger, func(c net.Conn) {
+		if !s.takeSlot() {
+			s.cfg.Logger.Debug("connection refused: the server has its most connections", "remote", c.RemoteAddr())
+			_ = c.Close()
+			return
 		}
 		if tc, ok := c.(*net.TCPConn); ok {
 			_ = tc.SetNoDelay(true)
 		}
 		t := transport.NewStream(c)
-		if !s.goTracked(func() { s.serveConn(t) }) {
+		if !s.goTracked(func() {
+			defer s.freeSlot()
+			s.serveConn(t)
+		}) {
+			s.freeSlot()
 			_ = t.Close()
 		}
+	})
+	if err != nil {
+		return fmt.Errorf("gateway: tcp listener: %w", err)
 	}
+	return nil
+}
+
+const (
+	// healthPath answers whether the server takes clients. Every other
+	// path is the WebSocket endpoint.
+	healthPath = "/healthz"
+	// maxHeaderBytes bounds the headers of an HTTP request.
+	maxHeaderBytes = 16 << 10
+)
+
+// serveHTTP answers a request on the WebSocket listener.
+func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	get := r.Method == http.MethodGet || r.Method == http.MethodHead
+	if get && r.URL.Path == healthPath && r.Header.Get("Upgrade") == "" {
+		s.serveHealth(w)
+		return
+	}
+	s.serveWebSocket(w, r)
+}
+
+// serveHealth answers 200 while the server takes client messages, and 503
+// once it holds them for a successor or shuts down.
+func (s *Server) serveHealth(w http.ResponseWriter) {
+	if s.isClosing() || s.holding() {
+		http.Error(w, "shutting down", http.StatusServiceUnavailable)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	_, _ = w.Write([]byte("ok\n"))
 }
 
 func (s *Server) serveWebSocket(w http.ResponseWriter, r *http.Request) {
@@ -161,13 +213,51 @@ func (s *Server) serveWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.wg.Done()
-	wc, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: s.cfg.WebSocketOrigins})
+	if !s.takeSlot() {
+		s.cfg.Logger.Debug("connection refused: the server has its most connections", "remote", r.RemoteAddr)
+		http.Error(w, "the server is full", http.StatusServiceUnavailable)
+		return
+	}
+	defer s.freeSlot()
+	sw := &statusWriter{ResponseWriter: w}
+	wc, err := websocket.Accept(sw, r, &websocket.AcceptOptions{OriginPatterns: s.cfg.WebSocketOrigins})
 	if err != nil {
-		s.cfg.Logger.Debug("websocket upgrade failed", "remote", r.RemoteAddr, "err", err)
+		s.logRefusedUpgrade(r, sw.status, err)
 		return
 	}
 	s.serveConn(transport.NewWebSocket(wc, r.RemoteAddr))
 }
+
+// originWarnEvery is the shortest gap between two warnings about a refused
+// browser origin.
+const originWarnEvery = time.Minute
+
+// logRefusedUpgrade logs an upgrade that Accept answered with status. A
+// refused browser origin is the only thing it forbids. The operator has to
+// allow it, so that is a warning, but at most one a minute for the whole
+// server, as anyone can cause it.
+func (s *Server) logRefusedUpgrade(r *http.Request, status int, err error) {
+	if status == http.StatusForbidden && s.originWarn.allow(time.Now(), originWarnEvery) {
+		s.cfg.Logger.Warn("a page's origin may not open a WebSocket; if it is yours, add it to MTSERVER_WS_ORIGINS",
+			"origin", r.Header.Get("Origin"), "host", r.Host, "remote", r.RemoteAddr)
+		return
+	}
+	s.cfg.Logger.Debug("websocket upgrade failed", "remote", r.RemoteAddr, "err", err)
+}
+
+// statusWriter keeps the status a handler answered with.
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(status int) {
+	w.status = status
+	w.ResponseWriter.WriteHeader(status)
+}
+
+// Unwrap lets the upgrade take over the connection.
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // shutdown runs the graceful stop described on Serve. Each session's state
 // is saved to Redis before its client gets the bye, so a client that
@@ -175,6 +265,7 @@ func (s *Server) serveWebSocket(w http.ResponseWriter, r *http.Request) {
 func (s *Server) shutdown(tcp net.Listener, httpSrv *http.Server, udp *net.UDPConn) {
 	s.mu.Lock()
 	s.closing = true
+	close(s.done)
 	conns := make([]*conn, 0, len(s.conns))
 	for c := range s.conns {
 		conns = append(conns, c)
@@ -383,8 +474,12 @@ func (s *Server) storeContext() (context.Context, context.CancelFunc) {
 }
 
 // newSession creates a session for a client that accepts frames up to
-// writeMax bytes, with token as its first resume token.
+// writeMax bytes, with token as its first resume token. It fails with
+// errServerFull when the server holds its most sessions.
 func (s *Server) newSession(writeMax int, token []byte) (*session, error) {
+	if s.full() { // startSession checks again; this spares Redis the work
+		return nil, errServerFull
+	}
 	id := newSessionID()
 	ctx, cancel := s.storeContext()
 	defer cancel()
@@ -401,16 +496,13 @@ func (s *Server) newSession(writeMax int, token []byte) (*session, error) {
 
 // startSession subscribes session id to the bus, registers it and starts
 // its pump. A session restored from st starts detached, with its resume
-// window running.
+// window running, and is taken in even when the server is full.
 func (s *Server) startSession(id string, writeMax int, st *sessionState) (*session, error) {
 	sub, err := s.cfg.Bus.Subscribe(bus.Session(id), s.cfg.SessionBuffer)
 	if err != nil {
 		return nil, err
 	}
 	ss := &session{srv: s, id: id, sub: sub, writeMax: writeMax, pumpDone: make(chan struct{})}
-	if st != nil {
-		ss.restoreState(*st)
-	}
 
 	s.mu.Lock()
 	if s.closing {
@@ -418,8 +510,14 @@ func (s *Server) startSession(id string, writeMax int, st *sessionState) (*sessi
 		sub.Close()
 		return nil, errShuttingDown
 	}
+	if st == nil && len(s.sessions) >= s.cfg.MaxSessions {
+		s.mu.Unlock()
+		sub.Close()
+		return nil, errServerFull
+	}
 	if st != nil {
 		ss.mu.Lock()
+		ss.restoreStateLocked(*st)
 		ss.startExpiryLocked()
 		ss.mu.Unlock()
 	}
@@ -432,6 +530,15 @@ func (s *Server) startSession(id string, writeMax int, st *sessionState) (*sessi
 	}()
 	return ss, nil
 }
+
+func (s *Server) full() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.sessions) >= s.cfg.MaxSessions
+}
+
+// errServerFull reports a new session past Config.MaxSessions.
+var errServerFull = errors.New("gateway: the server holds its most sessions")
 
 // errShuttingDown reports a session that cannot start because the server
 // is shutting down.

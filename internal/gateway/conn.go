@@ -29,6 +29,8 @@ type conn struct {
 	// unconfirmed is the token sent in a resumed reply, until the client's
 	// first message shows it arrived. Only the reader uses it.
 	unconfirmed []byte
+	// pace slows down a client that sends too fast. Only the reader uses it.
+	pace pacer
 
 	wakeC      chan struct{}
 	writerDone chan struct{}
@@ -54,6 +56,7 @@ func (s *Server) serveConn(t transport.Conn) {
 	c := &conn{
 		srv: s, t: t, ctx: ctx, cancel: cancel,
 		wakeC: make(chan struct{}, 1), writerDone: make(chan struct{}),
+		pace: s.cfg.newPacer(),
 	}
 	if !s.addConn(c) {
 		c.kill()
@@ -150,7 +153,9 @@ func (c *conn) closeWithError(f *fatal) {
 }
 
 // writeLoop writes the pending pong, then the session's messages
-// after ID after, each time it is woken, until the connection closes.
+// after ID after, each time it is woken, until the connection closes. When
+// the client leaves much unacknowledged it adds a ping, which the client
+// answers with an acknowledgement long before its next heartbeat is due.
 func (c *conn) writeLoop(sess *session, after uint64) {
 	defer close(c.writerDone)
 	for {
@@ -182,6 +187,13 @@ func (c *conn) writeLoop(sess *session, after uint64) {
 			c.kill()
 			return
 		}
+		if sess.askAck(c) {
+			ping := protocol.Heartbeat{LastReceived: sess.lastReceived()}.Ping()
+			payload, _ := ping.Marshal()
+			if !c.write(payload) {
+				return
+			}
+		}
 	}
 }
 
@@ -211,19 +223,20 @@ func (c *conn) writeFatalNow(f *fatal) {
 	c.write(payload)
 }
 
-// read waits for the next message, for at most the read timeout.
-func (c *conn) read() (protocol.Message, error) {
+// read waits for the next message, for at most the read timeout, and
+// returns it with its size in bytes.
+func (c *conn) read() (protocol.Message, int, error) {
 	ctx, cancel := context.WithTimeout(c.ctx, c.srv.cfg.readTimeout())
 	defer cancel()
 	p, err := c.t.Read(ctx)
 	if err != nil {
-		return protocol.Message{}, readError(err)
+		return protocol.Message{}, 0, readError(err)
 	}
 	m, err := protocol.Unmarshal(p)
 	if err != nil {
-		return protocol.Message{}, fail(protocol.CodeBadFrame, err.Error())
+		return protocol.Message{}, 0, fail(protocol.CodeBadFrame, err.Error())
 	}
-	return m, nil
+	return m, len(p), nil
 }
 
 // readError turns a transport error into a fatal error when the client sent
@@ -242,13 +255,19 @@ func readError(err error) error {
 // fatal error occurs, which it returns.
 func (c *conn) readLoop(sess *session) *fatal {
 	for {
-		m, err := c.read()
+		m, size, err := c.read()
 		if err != nil {
 			var f *fatal
 			if errors.As(err, &f) {
 				return f
 			}
 			return nil // dropped, timed out or closed by the server
+		}
+		// A client over its rate waits here, before its message is counted,
+		// so none is lost: one still waiting when the connection closes is
+		// sent again after a resume.
+		if !pause(c.ctx, c.pace.take(time.Now(), size)) {
+			return nil
 		}
 		if c.unconfirmed != nil {
 			c.srv.confirmToken(sess, c, c.unconfirmed)
@@ -280,6 +299,8 @@ func (c *conn) handle(sess *session, m protocol.Message) (done bool, f *fatal) {
 			pong := protocol.Heartbeat{LastReceived: sess.lastReceived()}.Pong()
 			payload, _ := pong.Marshal()
 			c.queuePong(payload)
+		} else {
+			c.wake() // the session may need to ask again already
 		}
 		return false, nil
 	case protocol.KindBye:
@@ -307,9 +328,10 @@ func (c *conn) handle(sess *session, m protocol.Message) (done bool, f *fatal) {
 			return true, nil
 		}
 		if errors.Is(err, errSessionEnded) {
-			// Shutdown saved the session before this message, so it is
-			// neither counted nor routed; the client resends it after
-			// resuming. The connection stays open for the bye.
+			// The session ended, or shutdown saved it, before this message,
+			// so it is neither counted nor routed; after a shutdown the
+			// client resends it when it resumes. The connection stays open
+			// for the bye.
 			return false, nil
 		}
 		if err != nil {

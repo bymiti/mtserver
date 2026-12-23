@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bymiti/mtserver/internal/bus"
 	"github.com/bymiti/mtserver/internal/protocol"
 	"github.com/bymiti/mtserver/internal/testclient"
 	"github.com/bymiti/mtserver/internal/transport"
@@ -269,25 +268,12 @@ func TestTooLargeReplyBecomesError(t *testing.T) {
 // messages pass the byte limit ends, as one past the message limit does.
 func TestReplayBytesEndSession(t *testing.T) {
 	e := newEnv(t, func(c *Config) { c.ReplayBytes = 8 << 10 })
-	ctx := testContext(t)
-	c := connect(t, testclient.TCP(e.tcp))
+	conn, session := rawSession(t, testclient.TCP(e.tcp))
 	chunk := bytes.Repeat([]byte("z"), 3000)
 	for range 3 {
-		e.pushFromRoom(t, c.Session(), "flood", chunk)
+		e.pushFromRoom(t, session, "flood", chunk)
 	}
-	for {
-		m, err := c.Next(ctx)
-		if err != nil {
-			t.Fatalf("no bye before the connection closed: %v", err)
-		}
-		if m.Kind == protocol.KindBye {
-			bye, err := protocol.ParseBye(m)
-			if err != nil || bye.Resume || bye.Reason != "overflow" {
-				t.Fatalf("got %+v (%v), want a final bye", bye, err)
-			}
-			return
-		}
-	}
+	readOverflow(t, conn)
 }
 
 // TestTokenTouchIsRateLimited checks that a busy connection resets its
@@ -328,34 +314,5 @@ func TestSessionStateRoundTrip(t *testing.T) {
 	bad, _ := wire.Marshal(map[string]any{"version": uint64(stateVersion), "last_sent": uint64(1), "last_recv": uint64(0), "held": []any{[]byte{1}, []byte{2}}})
 	if _, err := unmarshalState(bad); err == nil {
 		t.Fatal("accepted more held messages than were sent")
-	}
-}
-
-// TestUndeliveredMessageBecomesError sends one-way messages to a room that
-// stops reading. The message that cannot be delivered within the write
-// timeout comes back as an unsolicited error.
-func TestUndeliveredMessageBecomesError(t *testing.T) {
-	e := newEnv(t, func(c *Config) { c.WriteTimeout = 200 * time.Millisecond })
-	ctx := testContext(t)
-	stuck := protocol.Target{Type: protocol.TargetRoom, ID: 2}
-	sub, err := e.bus.Subscribe(bus.Room(stuck.ID), 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(sub.Close)
-
-	c := connect(t, testclient.TCP(e.tcp))
-	for range 2 { // the first fills the room's buffer
-		if _, err := c.Message(ctx, stuck, "move", nil); err != nil {
-			t.Fatal(err)
-		}
-	}
-	m, err := c.NextSession(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, err := protocol.ParseError(m)
-	if err != nil || body.Code != protocol.CodeInternal || m.ReplyTo != 0 || m.ID == 0 || m.Target != stuck {
-		t.Fatalf("got %+v (%v), want an unsolicited internal error", m, err)
 	}
 }

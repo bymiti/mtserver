@@ -1,9 +1,9 @@
 // Package testclient is a small protocol client for tests. It opens and
 // resumes sessions over TCP or WebSocket, numbers and replays its own
 // session messages, and acknowledges the server's. It runs no goroutines:
-// every call reads or writes on the caller's goroutine. Calls are not safe
-// to make concurrently, except that one goroutine may Ping while another
-// waits in Next.
+// every call reads or writes on the caller's goroutine, and Next answers
+// the server's pings. Calls are not safe to make concurrently, except that
+// one goroutine may Ping while another waits in Next.
 package testclient
 
 import (
@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"sync"
 	"sync/atomic"
 
 	"github.com/coder/websocket"
@@ -112,8 +113,21 @@ func (c *Client) open(ctx context.Context, first protocol.Message) (protocol.Mes
 		_ = conn.Close()
 		return protocol.Message{}, err
 	}
-	c.conn = conn
+	c.conn = &lockedConn{Conn: conn}
 	return reply, nil
+}
+
+// lockedConn takes one write at a time, since Next may answer a ping while
+// another goroutine sends one.
+type lockedConn struct {
+	transport.Conn
+	mu sync.Mutex
+}
+
+func (c *lockedConn) Write(ctx context.Context, payload []byte) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.Conn.Write(ctx, payload)
 }
 
 func exchange(ctx context.Context, conn transport.Conn, first protocol.Message) (protocol.Message, error) {
@@ -269,8 +283,9 @@ func (c *Client) Bye(ctx context.Context) error {
 var ErrOutOfOrder = errors.New("testclient: session message out of order")
 
 // Next returns the next message from the server, after any read ahead by
-// Call. It checks session message numbering and applies acknowledgements
-// carried by pongs. When ctx ends the connection may be closed.
+// Call. It checks session message numbering, applies the acknowledgements
+// heartbeats carry and answers a ping before returning it. When ctx ends
+// the connection may be closed.
 func (c *Client) Next(ctx context.Context) (protocol.Message, error) {
 	if len(c.queue) > 0 {
 		m := c.queue[0]
@@ -287,12 +302,17 @@ func (c *Client) Next(ctx context.Context) (protocol.Message, error) {
 			return m, fmt.Errorf("%w: got ID %d, want %d", ErrOutOfOrder, m.ID, want)
 		}
 		atomic.StoreUint64(&c.lastRecv, m.ID)
-	case m.Kind == protocol.KindPong:
+	case m.Kind == protocol.KindPing, m.Kind == protocol.KindPong:
 		hb, err := protocol.ParseHeartbeat(m)
 		if err != nil {
 			return m, err
 		}
 		c.acknowledged(hb.LastReceived)
+		if m.Kind == protocol.KindPing {
+			// A failure means the connection is gone, which the next read
+			// reports after anything the server still sent.
+			_ = writeMessage(ctx, c.conn, protocol.Heartbeat{LastReceived: atomic.LoadUint64(&c.lastRecv)}.Pong())
+		}
 	}
 	return m, nil
 }

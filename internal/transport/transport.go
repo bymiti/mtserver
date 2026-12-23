@@ -19,7 +19,10 @@ import (
 // Conn sends and receives frame payloads. One goroutine may read while
 // another writes; concurrent reads, or concurrent writes, are not allowed.
 type Conn interface {
-	// Read returns the payload of the next frame, decompressed if needed.
+	// Read returns the payload of the next frame, decompressed if needed. A
+	// frame over the read limit fails with wire.ErrFrameTooLarge; on a
+	// WebSocket the peer has then been sent close status 1009, and nothing
+	// more can be written.
 	// When ctx ends first the read fails and the connection may be closed.
 	Read(ctx context.Context) ([]byte, error)
 	// Write sends one frame holding payload.
@@ -101,6 +104,9 @@ func NewWebSocket(c *websocket.Conn, remote string) Conn {
 
 func (w *webSocket) Read(ctx context.Context) ([]byte, error) {
 	typ, b, err := w.c.Read(ctx)
+	if errors.Is(err, websocket.ErrMessageTooBig) {
+		return nil, fmt.Errorf("%w: %w", wire.ErrFrameTooLarge, err)
+	}
 	if err != nil {
 		return nil, err
 	}

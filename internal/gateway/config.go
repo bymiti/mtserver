@@ -3,6 +3,7 @@ package gateway
 import (
 	"errors"
 	"log/slog"
+	"math"
 	"time"
 
 	"github.com/bymiti/mtserver/internal/bus"
@@ -16,8 +17,15 @@ const (
 	DefaultHandshakeTimeout = 10 * time.Second
 	DefaultWriteTimeout     = 10 * time.Second
 	DefaultShutdownTimeout  = 10 * time.Second
+	DefaultMaxFrame         = 64 << 10
+	DefaultMaxConns         = 10_000
+	DefaultMaxSessions      = 20_000
+	DefaultMessageRate      = 100
+	DefaultByteRate         = 256 << 10
 	DefaultReplayLimit      = 4096
-	DefaultReplayBytes      = wire.MaxFrameLimit
+	DefaultReplayBytes      = 4 << 20
+	DefaultReplayMemory     = 512 << 20
+	DefaultBusyWait         = time.Second
 	DefaultSessionBuffer    = 256
 )
 
@@ -25,7 +33,9 @@ const (
 // from the client before its connection counts as dropped.
 const missedHeartbeats = 3
 
-// Config configures a Server.
+// Config configures a Server. A field left at zero takes its default. A
+// limit set to a negative value is turned off, except MaxFrame, which the
+// protocol bounds.
 type Config struct {
 	// Bus carries messages between sessions and rooms. Required.
 	Bus bus.Bus
@@ -37,6 +47,22 @@ type Config struct {
 	// MaxFrame is the largest frame payload the server accepts, announced
 	// in the handshake.
 	MaxFrame int
+	// MaxConns is the most client connections served at once, over TCP and
+	// WebSocket together. Over it, a TCP connection is closed at once and a
+	// WebSocket upgrade gets HTTP status 503.
+	MaxConns int
+	// MaxSessions is the most sessions held at once, with those waiting for
+	// their client to resume. Over it, a hello is answered with
+	// rate_limited; a resume never is.
+	MaxSessions int
+	// MessageRate is how many frames a second a client may send on one
+	// connection, with a burst of twice that. The server reads a faster
+	// client more slowly and loses none of its messages. A UDP binding has
+	// the same allowance of its own, and datagrams past it are dropped.
+	MessageRate int
+	// ByteRate is the same for payload bytes, counted after decompression,
+	// with a burst of four times that, or one MaxFrame if that is more.
+	ByteRate int
 	// Heartbeat is the longest gap between client pings. A client silent
 	// for three intervals is treated as dropped.
 	Heartbeat time.Duration
@@ -57,6 +83,14 @@ type Config struct {
 	// A session that goes past it ends like one past ReplayLimit, and a
 	// single message larger than it is not sent.
 	ReplayBytes int
+	// ReplayMemory is the most payload bytes all sessions together keep
+	// unacknowledged. Past it, the server ends the sessions that hold the
+	// most, those without a connection first, until a tenth of it is free.
+	ReplayMemory int
+	// BusyWait is how long a client's message waits for a room or game with
+	// no space left for it, before it is answered with rate_limited. When
+	// negative, it waits for WriteTimeout.
+	BusyWait time.Duration
 	// SessionBuffer is how many bus messages wait for a session before
 	// senders block.
 	SessionBuffer int
@@ -77,9 +111,7 @@ func (c Config) withDefaults() (Config, error) {
 	if c.Logger == nil {
 		c.Logger = slog.Default()
 	}
-	if c.MaxFrame == 0 {
-		c.MaxFrame = wire.DefaultMaxFrame
-	}
+	setDefault(&c.MaxFrame, DefaultMaxFrame)
 	if c.MaxFrame < wire.MinFrameLimit || c.MaxFrame > wire.MaxFrameLimit {
 		return c, errors.New("gateway: Config.MaxFrame is outside the protocol's frame limits")
 	}
@@ -88,8 +120,17 @@ func (c Config) withDefaults() (Config, error) {
 	setDefault(&c.HandshakeTimeout, DefaultHandshakeTimeout)
 	setDefault(&c.WriteTimeout, DefaultWriteTimeout)
 	setDefault(&c.ShutdownTimeout, DefaultShutdownTimeout)
-	setDefault(&c.ReplayLimit, DefaultReplayLimit)
-	setDefault(&c.ReplayBytes, DefaultReplayBytes)
+	setLimit(&c.MaxConns, DefaultMaxConns)
+	setLimit(&c.MaxSessions, DefaultMaxSessions)
+	setLimit(&c.ReplayLimit, DefaultReplayLimit)
+	setLimit(&c.ReplayBytes, DefaultReplayBytes)
+	setLimit(&c.ReplayMemory, DefaultReplayMemory)
+	setDefault(&c.MessageRate, DefaultMessageRate)
+	setDefault(&c.ByteRate, DefaultByteRate)
+	setDefault(&c.BusyWait, DefaultBusyWait)
+	if c.BusyWait < 0 {
+		c.BusyWait = c.WriteTimeout
+	}
 	if c.ReplayBytes < wire.MinFrameLimit {
 		return c, errors.New("gateway: Config.ReplayBytes is below the protocol's smallest frame limit")
 	}
@@ -101,6 +142,15 @@ func setDefault[T comparable](v *T, def T) {
 	var zero T
 	if *v == zero {
 		*v = def
+	}
+}
+
+// setLimit is setDefault for a limit that a negative value turns off, by
+// making it larger than anything it is compared with.
+func setLimit(v *int, def int) {
+	setDefault(v, def)
+	if *v < 0 {
+		*v = math.MaxInt
 	}
 }
 

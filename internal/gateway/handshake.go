@@ -6,17 +6,23 @@ import (
 
 	"github.com/bymiti/mtserver/internal/protocol"
 	"github.com/bymiti/mtserver/internal/router"
+	"github.com/bymiti/mtserver/pkg/wire"
 )
 
 // dropped is a handshake failure with nothing to tell the client, because
 // the connection is already gone.
 var dropped = &fatal{}
 
+// maxFirstMessage is the largest first message a client may send, so a
+// connection that has proven nothing costs little memory.
+const maxFirstMessage = 8 << 10
+
 // handshake reads the client's hello or resume and answers it. It returns
 // the session, the ID after which the writer starts sending the session's
 // messages, and a fatal error if the handshake failed. The session is
 // returned even on failure once the connection is attached to it.
 func (c *conn) handshake() (*session, uint64, *fatal) {
+	c.t.SetLimits(maxFirstMessage, wire.DefaultMaxFrame)
 	ctx, cancel := context.WithTimeout(c.ctx, c.srv.cfg.HandshakeTimeout)
 	p, err := c.t.Read(ctx)
 	cancel()
@@ -79,6 +85,10 @@ func (c *conn) hello(m protocol.Message) (*session, uint64, *fatal) {
 	}
 	token := protocol.NewResumeToken()
 	sess, err := c.srv.newSession(int(h.MaxFrame), token)
+	if errors.Is(err, errServerFull) {
+		c.srv.cfg.Logger.Debug("session refused: the server holds its most sessions", "remote", c.t.RemoteAddr())
+		return nil, 0, fail(protocol.CodeRateLimited, "the server is full; try again later")
+	}
 	if err != nil {
 		c.srv.cfg.Logger.Error("creating a session", "err", err)
 		return nil, 0, fail(protocol.CodeInternal, "the session could not be created")
@@ -157,35 +167,33 @@ func (c *conn) writeMessage(m protocol.Message) bool {
 // route passes a session message from the client to its room or game, and
 // answers with not_found when nothing is there. The message is already
 // counted as received, so a connection drop does not cut its delivery
-// short; only a room that stays busy past the write timeout does. A request
+// short; only a room that stays busy past Config.BusyWait does. A request
 // or one-way message that cannot be delivered gets an error back.
 func (c *conn) route(sess *session, m protocol.Message) {
 	if isUDPBind(m) {
 		c.srv.bindUDP(sess, m)
 		return
 	}
-	ctx, cancel := c.srv.storeContext()
+	ctx, cancel := context.WithTimeout(context.Background(), c.srv.cfg.BusyWait)
 	err := c.srv.router.FromClient(ctx, sess.id, m)
 	cancel()
+	var e protocol.ErrorBody
 	switch {
 	case err == nil:
 		return
 	case errors.Is(err, router.ErrNotFound):
-		e := protocol.ErrorBody{Code: protocol.CodeNotFound, Text: "no such target"}
-		switch m.Kind {
-		case protocol.KindRequest:
-			sess.sendError(m.ID, m.Target, e)
-		case protocol.KindMessage:
-			sess.sendError(0, m.Target, e)
-		}
+		e = protocol.ErrorBody{Code: protocol.CodeNotFound, Text: "no such target"}
+	case errors.Is(err, context.DeadlineExceeded):
+		c.srv.cfg.Logger.Debug("client message refused: the target is busy", "session", sess.id, "target", m.Target)
+		e = protocol.ErrorBody{Code: protocol.CodeRateLimited, Text: "the room is busy; try again later"}
 	default:
 		c.srv.cfg.Logger.Warn("routing a client message", "session", sess.id, "err", err)
-		e := protocol.ErrorBody{Code: protocol.CodeInternal, Text: "the message could not be delivered"}
-		switch m.Kind {
-		case protocol.KindRequest:
-			sess.sendError(m.ID, m.Target, e)
-		case protocol.KindMessage:
-			sess.sendError(0, m.Target, e)
-		}
+		e = protocol.ErrorBody{Code: protocol.CodeInternal, Text: "the message could not be delivered"}
+	}
+	switch m.Kind {
+	case protocol.KindRequest:
+		sess.sendError(m.ID, m.Target, e)
+	case protocol.KindMessage:
+		sess.sendError(0, m.Target, e)
 	}
 }

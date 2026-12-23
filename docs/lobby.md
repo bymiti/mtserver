@@ -31,7 +31,8 @@ with those options as its join body ([game-contract.md](game-contract.md#events)
 | `password` | string, at most 255 bytes | Needed to join. Missing or empty means none |
 | `vars` | map | The room's first variables ([Variables](#variables)) |
 
-A bad setting gets `bad_request`.
+A bad setting gets `bad_request`, and a room past a limit `rate_limited`
+([Limits on rooms](#limits-on-rooms)).
 
 - **Join.** `room.join` takes `{password}` for a room with one. A wrong
   password gets `forbidden` with `details` `{"reason": "password"}`, a full
@@ -44,19 +45,51 @@ A bad setting gets `bad_request`.
   joined next.
 - **Empty rooms close** when their last player leaves, with reason `empty`.
 
+### Limits on rooms
+
+Creating a room, with `room.create` or a quick join that finds none, gets
+`rate_limited` past one of these limits. The `details` name the limit:
+
+| `details` | When | Default |
+|---|---|---|
+| `{"reason": "max_rooms_per_session"}` | The client is already in this many rooms, whether it created or joined them | 8 |
+| `{"reason": "max_rooms"}` | The server has this many rooms open, over all its games | 10000 |
+| `{"reason": "max_rooms"}` | The game runs as a WASM module, and this many rooms of WASM games are open | 256 |
+
+- Rooms still being created count too, so requests sent at once cannot pass a
+  limit.
+- Joining a room is not limited.
+- A client may create a room again once it has left one, or once other
+  rooms have closed. A room closes shortly after its last player leaves.
+- Rooms that carry over a core update count, but none is refused.
+
+The operator sets the limits, or turns them off, as
+[getting-started.md](getting-started.md#limits) says.
+
 ### Room requests
 
 Only players in the room may send these; others get `forbidden`.
 
 | Name | Body | Reply | |
 |---|---|---|---|
-| `room.info` | null | the room's [summary](#room-list), `game` (uint) and `members`: array of `{player, vars}` in the order they joined, with each player's user variables | |
+| `room.info` | null | the room's [summary](#room-list), `game` (uint) and `members`: array of `{player, vars}` in the order they joined, with each player's user variables. In very large rooms, also `vars_omitted` ([below](#players-of-a-large-room)) | |
 | `room.message` | any, at most 8192 bytes encoded | null | Every player in the room, the sender included, gets the message `room.message` from the room with `{player, body}` |
 | `room.vars.set` | `vars` | null | Owner only. See [Variables](#variables) |
 | `room.settings` | optional `capacity` (uint), optional `password` | null | Owner only. Capacity 0 removes the limit and an empty password removes the password. A capacity below the players in the room lets no one in until enough have left |
 
 `room.message`, `room.vars.set` and `room.settings` may also be sent as
 one-way messages; a failure then comes back as an unsolicited error.
+
+#### Players of a large room
+
+A `room.info` reply always lists every player, but it carries at most
+512 KiB and 32768 values of user variables, which is 256 full sets. Past
+that, the players who joined last come as `{player}`, without the key `vars`,
+and the reply has `vars_omitted`, which is true. The key is missing when no
+variables were left out. A client still gets each change those players make
+later, as `user.vars.changed`. The reply also grows by about 40 bytes for each
+player, so a client that announces a small `max_frame` can still be too small
+for it, and gets `internal`.
 
 ### Room list
 
@@ -130,7 +163,8 @@ lobby events waiting than the core's room buffer (256) answers
 `rate_limited`.
 
 A game runs at most 256 room creations at once, for `room.create` and
-quick join alike; past that, the request gets `rate_limited`.
+quick join alike; past that, the request gets `rate_limited` without
+`details`. The [limits on open rooms](#limits-on-rooms) apply as well.
 
 ### Filters
 

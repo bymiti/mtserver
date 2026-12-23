@@ -56,6 +56,42 @@ Everything is set through environment variables.
 | `MTSERVER_CORE_COMMAND` | the supervisor's own program | The core command the supervisor runs |
 | `MTSERVER_LOG_LEVEL` | `info` | The least severe messages to log: `debug`, `info`, `warn` or `error`. `debug` includes each session that starts or resumes. Any other value stops the server at startup |
 
+A game process the server starts inherits its environment, except the
+variables that hold credentials or concern only the core
+([game-contract.md](game-contract.md#running-games)).
+
+### Limits
+
+These variables bound what clients can make the server hold and do. Each is a
+whole number, and any other value stops the server at startup.
+
+| Variable | Default | What it limits | What it protects |
+|---|---|---|---|
+| `MTSERVER_MAX_FRAME` | `65536` | Bytes in one message from a client, from 4096 to 16777216 | The memory and time one message costs |
+| `MTSERVER_MAX_CONNS` | `10000` | Client connections at once, over TCP and WebSocket together | File descriptors and memory |
+| `MTSERVER_MAX_SESSIONS` | `20000` | Sessions at once, with those whose client may still resume | Memory, and entries in Redis |
+| `MTSERVER_MESSAGE_RATE` | `100` | Messages a second on one connection, with bursts of twice that. The server reads a faster client more slowly | CPU time, and the games |
+| `MTSERVER_BYTE_RATE` | `262144` | Bytes a second on one connection, after decompression, with bursts of four times that | CPU time and traffic |
+| `MTSERVER_REPLAY_MEMORY_MB` | `512` | MiB of messages kept for clients that have not acknowledged them, over all sessions. Past it, the sessions that hold the most end | Memory |
+| `MTSERVER_MAX_ROOMS` | `10000` | Rooms open at once, over all games | The memory of the core and the games |
+| `MTSERVER_MAX_WASM_ROOMS` | `256` | Rooms of WASM games open at once, over all of them. They count towards `MTSERVER_MAX_ROOMS` too | The memory of the core, where each such room runs |
+| `MTSERVER_MAX_ROOMS_PER_SESSION` | `8` | Rooms a client may be in and still create another | One client using up the other room limits |
+| `MTSERVER_WASM_MEMORY_MB` | `64` | MiB of memory of one WASM room, from 1 to 4096 | The memory of the core |
+
+`0` turns a limit off, except for `MTSERVER_MAX_FRAME` and
+`MTSERVER_WASM_MEMORY_MB`, which have to have one. What a client sees at each
+limit is in [protocol.md](protocol.md#limits-on-a-client) and, for rooms, in
+[lobby.md](lobby.md#limits-on-rooms). Nothing is limited per IP address
+([known-issues.md](known-issues.md)).
+
+**Memory for WASM rooms.** A room of a small game written in Go, the
+tic-tac-toe example, took about 6.3 MiB, so 256 of them need about 1.6 GiB. The
+worst case is `MTSERVER_MAX_WASM_ROOMS` times `MTSERVER_WASM_MEMORY_MB`, which
+is 16 GiB with the defaults. On a small machine, or for games you did not
+write, lower one or both until that fits in memory. A module that needs more
+memory than allowed does not load, and the error in the log names the
+variable. A room that grows past it closes with `game_lost`.
+
 ## Run an example game and a client
 
 The arena example ([real-time.md](real-time.md#the-arena-example)) is a

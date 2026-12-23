@@ -2,6 +2,9 @@ module github.com/bymiti/mtserver
 
 go 1.27
 
+// An npm package there carries Go code, which is not part of this module.
+ignore ./sdk/js/node_modules
+
 require (
 	github.com/coder/websocket v1.8.15
 	github.com/jackc/pgx/v5 v5.13.0

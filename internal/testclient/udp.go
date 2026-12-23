@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/bymiti/mtserver/internal/protocol"
@@ -17,7 +18,9 @@ type UDP struct {
 	conn    *net.UDPConn
 	binding protocol.UDPBinding
 
-	sent   uint64                // sequence number of the last datagram sent
+	sendMu sync.Mutex // a receiver sends too, to answer a challenge
+	sent   uint64     // sequence number of the last datagram sent
+
 	window protocol.ReplayWindow // sequence numbers taken from the server
 }
 
@@ -57,8 +60,10 @@ func (u *UDP) Send(target protocol.Target, name string, body any) error {
 
 // SendMessage numbers m as the next datagram and sends it.
 func (u *UDP) SendMessage(m protocol.Message) error {
+	u.sendMu.Lock()
 	u.sent++
 	m.ID = u.sent
+	u.sendMu.Unlock()
 	d, err := protocol.SealDatagram(protocol.DatagramToServer, u.binding.ID, &u.binding.Key, m)
 	if err != nil {
 		return err
@@ -73,8 +78,35 @@ func (u *UDP) SendRaw(b []byte) error {
 }
 
 // Receive returns the message in the next authentic, fresh datagram from
-// the server, skipping any other, until ctx ends.
+// the server, skipping any other, until ctx ends. It answers the server's
+// challenges itself and does not return them.
 func (u *UDP) Receive(ctx context.Context) (protocol.Message, error) {
+	for {
+		m, err := u.next(ctx)
+		if err != nil {
+			return protocol.Message{}, err
+		}
+		if !isChallenge(m) {
+			return m, nil
+		}
+		if err := u.confirm(m); err != nil {
+			return protocol.Message{}, err
+		}
+	}
+}
+
+func isChallenge(m protocol.Message) bool {
+	return m.Target.Type == protocol.TargetNone && m.Name == protocol.UDPChallenge
+}
+
+// confirm answers the challenge m, which tells the server that the client
+// receives at the address it sends from.
+func (u *UDP) confirm(m protocol.Message) error {
+	return u.Send(protocol.Target{}, protocol.UDPConfirm, m.Body)
+}
+
+// next is Receive, but returns challenges too, unanswered.
+func (u *UDP) next(ctx context.Context) (protocol.Message, error) {
 	d, ok := ctx.Deadline()
 	if !ok {
 		d = time.Time{}
@@ -103,9 +135,12 @@ func (u *UDP) Receive(ctx context.Context) (protocol.Message, error) {
 	}
 }
 
-// Ping sends udp.ping until the server answers with udp.pong, which
-// tells it the client's address, or until ctx ends. Other datagrams
-// that arrive meanwhile are dropped.
+// Ping sends udp.ping until the server answers with udp.pong, or until ctx
+// ends. The server challenges an address it does not know instead of
+// answering, so Ping confirms the address and pings again at once. A pong
+// means that datagrams get through both ways and that the server sends the
+// session's datagrams here. Other datagrams that arrive meanwhile are
+// dropped.
 func (u *UDP) Ping(ctx context.Context) error {
 	for {
 		if err := u.Send(protocol.Target{}, protocol.UDPPing, nil); err != nil {
@@ -113,9 +148,16 @@ func (u *UDP) Ping(ctx context.Context) error {
 		}
 		wait, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
 		for {
-			m, err := u.Receive(wait)
+			m, err := u.next(wait)
 			if err != nil {
 				break
+			}
+			if isChallenge(m) {
+				if err := u.confirm(m); err != nil {
+					cancel()
+					return err
+				}
+				break // the next ping follows the confirmation at once
 			}
 			if m.Name == protocol.UDPPong && m.Target.Type == protocol.TargetNone {
 				cancel()

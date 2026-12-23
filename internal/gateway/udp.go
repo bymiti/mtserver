@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/binary"
 	"errors"
 	"net"
@@ -13,9 +14,19 @@ import (
 	"github.com/bymiti/mtserver/internal/router"
 )
 
+// challengeInterval is the least time between two challenges of a session,
+// also when it binds again.
+const challengeInterval = 250 * time.Millisecond
+
 // udpBinding ties a session to the datagrams it sends and receives over
 // UDP, beside its connection. Datagrams carry one-way messages only, and
 // stay out of the session's numbering, acknowledgements and replay.
+//
+// The key proves which session a datagram belongs to, but not that the
+// client receives at the address it came from: a client can write any
+// source address. So the server sends nothing but small, spaced out
+// challenges to an address until the client has returned a challenge's
+// value from there.
 type udpBinding struct {
 	id   uint64
 	key  protocol.DatagramKey
@@ -23,9 +34,13 @@ type udpBinding struct {
 
 	mu     sync.Mutex
 	window protocol.ReplayWindow // sequence numbers taken from the client
-	addr   netip.AddrPort        // where the client's last datagram came from
 	sent   uint64                // sequence number of the last datagram sent
 	pace   pacer                 // drops what the client sends too fast
+
+	addr         netip.AddrPort // where datagrams go; unset until the client confirms one
+	candidate    netip.AddrPort // the address waiting for a confirmation, if any
+	challenge    [protocol.UDPChallengeSize]byte
+	challengedAt time.Time // when the last challenge went out, to any address
 }
 
 // serveUDP reads datagrams until the socket closes.
@@ -66,20 +81,30 @@ func (s *Server) datagram(b []byte, from netip.AddrPort) {
 		return
 	}
 	ub.mu.Lock()
-	fresh := ub.window.Accept(m.ID)
-	if fresh {
-		// Only an authentic, fresh datagram moves the address, so neither
-		// a forged nor a replayed one can redirect the client's datagrams.
-		ub.addr = from
-	}
-	paced := fresh && ub.pace.allow(time.Now(), len(b))
-	ub.mu.Unlock()
-	if !paced {
+	now := time.Now()
+	if !ub.window.Accept(m.ID) || !ub.pace.allow(now, len(b)) {
+		ub.mu.Unlock()
 		return
+	}
+	if m.Target.Type == protocol.TargetNone && m.Name == protocol.UDPConfirm {
+		ub.confirmLocked(from, m.Body)
+		ub.mu.Unlock()
+		return
+	}
+	confirmed := from == ub.addr
+	var challenge []byte
+	if !confirmed {
+		challenge = ub.challengeLocked(s, from, now)
+	}
+	ub.mu.Unlock()
+	if challenge != nil {
+		ub.write(s, challenge, from)
 	}
 	sess := ub.sess
 	if m.Target.Type == protocol.TargetNone && m.Name == protocol.UDPPing {
-		ub.send(s, protocol.Message{Kind: protocol.KindMessage, Name: protocol.UDPPong, Body: m.Body})
+		if confirmed {
+			ub.send(s, protocol.Message{Kind: protocol.KindMessage, Name: protocol.UDPPong, Body: m.Body})
+		}
 		return
 	}
 	if s.holding() {
@@ -95,10 +120,41 @@ func (s *Server) datagram(b []byte, from netip.AddrPort) {
 	}
 }
 
+// challengeLocked makes from the address waiting for a confirmation, with
+// a new random value unless it already was, and returns the challenge to
+// send there, or nil when the last one went out too recently. ub.mu is held.
+func (ub *udpBinding) challengeLocked(s *Server, from netip.AddrPort, now time.Time) []byte {
+	if from != ub.candidate {
+		ub.candidate = from
+		_, _ = rand.Read(ub.challenge[:])
+	}
+	if now.Sub(ub.challengedAt) < challengeInterval {
+		return nil
+	}
+	d, ok := ub.sealLocked(s, protocol.Message{Kind: protocol.KindMessage,
+		Name: protocol.UDPChallenge, Body: ub.challenge[:]})
+	if !ok {
+		return nil
+	}
+	ub.challengedAt = now
+	return d
+}
+
+// confirmLocked makes from the client's address when it is the one waiting
+// for a confirmation and body is the value sent there. Any other
+// confirmation changes nothing. ub.mu is held.
+func (ub *udpBinding) confirmLocked(from netip.AddrPort, body any) {
+	value, _ := body.([]byte)
+	if from != ub.candidate || subtle.ConstantTimeCompare(value, ub.challenge[:]) != 1 {
+		return
+	}
+	ub.addr, ub.candidate = from, netip.AddrPort{}
+}
+
 // send seals m as the binding's next datagram to the client and sends it.
-// It reports false when the client has sent no datagram yet, so its
-// address is unknown, or when m does not fit a datagram; a datagram the
-// network loses still counts as sent.
+// It reports false when the client has not confirmed an address yet, or
+// when m does not fit a datagram; a datagram the network loses still
+// counts as sent.
 func (ub *udpBinding) send(s *Server, m protocol.Message) bool {
 	ub.mu.Lock()
 	addr := ub.addr
@@ -106,21 +162,35 @@ func (ub *udpBinding) send(s *Server, m protocol.Message) bool {
 		ub.mu.Unlock()
 		return false
 	}
+	d, ok := ub.sealLocked(s, m)
+	ub.mu.Unlock()
+	if !ok {
+		return false
+	}
+	ub.write(s, d, addr)
+	return true
+}
+
+// sealLocked seals m as the binding's next datagram to the client. It
+// reports false when m does not fit a datagram. ub.mu is held.
+func (ub *udpBinding) sealLocked(s *Server, m protocol.Message) ([]byte, bool) {
 	m.ID = ub.sent + 1
 	d, err := protocol.SealDatagram(protocol.DatagramToClient, ub.id, &ub.key, m)
 	if err != nil {
-		ub.mu.Unlock()
 		if !errors.Is(err, protocol.ErrDatagramTooLarge) {
 			s.cfg.Logger.Warn("sealing a datagram", "session", ub.sess.id, "err", err)
 		}
-		return false
+		return nil, false
 	}
 	ub.sent = m.ID
-	ub.mu.Unlock()
+	return d, true
+}
+
+// write sends the sealed datagram d to addr.
+func (ub *udpBinding) write(s *Server, d []byte, addr netip.AddrPort) {
 	if _, err := s.udp.WriteToUDPAddrPort(d, addr); err != nil {
 		s.cfg.Logger.Debug("udp write failed", "session", ub.sess.id, "err", err)
 	}
-	return true
 }
 
 // bindUDP answers a session's UDPBind request with a new binding, which
@@ -144,9 +214,11 @@ func (s *Server) bindUDP(sess *session, m protocol.Message) {
 		return
 	}
 	if old != nil {
-		// Binding again does not win a new allowance.
+		// Binding again does not win a new allowance, nor a challenge
+		// sooner than the old binding would have sent one.
 		old.mu.Lock()
 		ub.pace = old.pace
+		ub.challengedAt = old.challengedAt
 		old.mu.Unlock()
 		delete(s.bindings, old.id)
 	}
@@ -185,7 +257,7 @@ func (ss *session) setBinding(ub *udpBinding) (old *udpBinding, live bool) {
 }
 
 // sendUnreliable sends m in a datagram when the session has a binding
-// whose client address is known and m fits, and reports whether it did.
+// with a confirmed address and m fits, and reports whether it did.
 func (ss *session) sendUnreliable(m protocol.Message) bool {
 	ss.mu.Lock()
 	ub := ss.udp

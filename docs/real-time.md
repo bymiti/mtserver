@@ -20,8 +20,16 @@ A client that has a session over TCP or WebSocket can bind UDP beside it
 as its inputs, in datagrams, and gets the messages a game sends unreliably,
 such as each tick's state, in datagrams too. Every datagram carries the
 binding's ID and a tag made with the binding's key, which the client got
-over its connection, and a sequence number the receiver takes only once. A
-message too large for a datagram, or for a client without a binding, such as
+over its connection, and a sequence number the receiver takes only once.
+Datagrams are authenticated, but not encrypted.
+
+The core sends datagrams only to an address that the client has confirmed by
+answering a small challenge sent there
+([protocol.md](protocol.md#address)). So nobody can aim a room's state at
+someone else, and a client that datagrams cannot reach keeps getting its
+state over the connection. When a client's address changes, its state goes
+to the old address until it confirms the new one. A message too large for a
+datagram, or for a client without a binding or a confirmed address, such as
 any browser, goes over the connection instead.
 
 Unreliable messages never wait: a room or a client that is too busy drops
